@@ -1,4 +1,13 @@
 # scripts/ingest.py
+"""Ingesta -> chunking -> embeddings -> indexación en Qdrant.
+
+Uso (índice de desarrollo, valores por defecto):
+    uv run python -m scripts.ingest
+
+Uso (índice de evaluación sobre el corpus congelado):
+    uv run python -m scripts.ingest --docs-dir data/eval_corpus --index-dir data/indexes/eval_qdrant_db
+"""
+import argparse
 import logging
 import time
 from pathlib import Path
@@ -12,21 +21,36 @@ from src.embeddings.vector_store import VectorStore, chunk_to_payload
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("ingest")
 
-DOCS_DIR = Path("data/documents").resolve()
+DEFAULT_DOCS_DIR = "data/documents"
+DEFAULT_INDEX_DIR = "data/indexes/qdrant_db"
+DEFAULT_COLLECTION = "rag_collection"
 CODE_EXTENSIONS = {".py"}      # el chunker AST solo cubre Python (Fase 2)
 
 
-def main() -> None:
-    files = sorted(p for p in DOCS_DIR.rglob("*") if p.is_file())
-    if not files:
-        raise SystemExit(f"No hay archivos en {DOCS_DIR}. Copia ahí tu corpus.")
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Indexa un corpus de documentos en Qdrant local.")
+    parser.add_argument("--docs-dir", default=DEFAULT_DOCS_DIR, help="Carpeta del corpus (raíz de las rutas relativas).")
+    parser.add_argument("--index-dir", default=DEFAULT_INDEX_DIR, help="Carpeta del índice Qdrant local.")
+    parser.add_argument("--collection", default=DEFAULT_COLLECTION, help="Nombre de la colección.")
+    return parser.parse_args()
 
-    # source y document_id se calculan relativos a DOCS_DIR (independientes de la ubicación del proyecto)
-    pipeline = build_default_pipeline(base_dir=DOCS_DIR)
+
+def main() -> None:
+    args = parse_args()
+    docs_dir = Path(args.docs_dir).resolve()
+    if not docs_dir.is_dir():
+        raise SystemExit(f"No existe la carpeta del corpus: {docs_dir}")
+
+    files = sorted(p for p in docs_dir.rglob("*") if p.is_file())
+    if not files:
+        raise SystemExit(f"No hay archivos en {docs_dir}. Copia ahí tu corpus.")
+
+    # source y document_id se calculan relativos a docs_dir (independientes de la ubicación del proyecto)
+    pipeline = build_default_pipeline(base_dir=docs_dir)
     text_splitter = RecursiveTextSplitter()
     code_splitter = CodeSplitter()
     embedder = Embedder()
-    store = VectorStore()
+    store = VectorStore(collection_name=args.collection, persist_dir=args.index_dir)
 
     total_chunks = truncated = skipped = 0
     t_embed = 0.0
@@ -60,6 +84,7 @@ def main() -> None:
 
         print(f"\nArchivos: {len(files)} (omitidos: {skipped}) | chunks indexados: {total_chunks} "
               f"| total en el índice: {store.count()}")
+        print(f"Índice: {args.index_dir} (colección '{args.collection}')")
         print(f"Chunks sobre {MAX_SEQ_LENGTH} tokens (se truncan al embeber): {truncated}")
         print(f"Tiempo de embeddings en CPU: {t_embed:.1f} s")
     finally:
