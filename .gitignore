@@ -10,5 +10,5 @@ data/documents/*
 !data/documents/.gitkeep
 
 # Índices locales
-data/indexes/*qdrant_db/
+data/indexes/
 tests/eval/
