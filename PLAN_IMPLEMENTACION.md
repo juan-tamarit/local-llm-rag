@@ -75,12 +75,13 @@ Decisión de arquitectura definitiva:
 
 * **Estructura de archivos y clases:**
   - `src/ingestion/base.py`: Define el modelo de datos estandarizado (`ExtractedDocument`, `DocumentMetadata`) y la interfaz abstracta lectora (`BaseReader`).
-  - `src/ingestion/pipeline.py`: Contiene el orquestador (`IngestionPipeline`) encargado de mapear extensiones de archivo a su lector especializado y procesar documentos o directorios.
+  - `src/ingestion/pipeline.py`: Contiene el orquestador (`IngestionPipeline`) encargado de mapear extensiones de archivo a su lector especializado y procesar documentos o directorios. Desde la Fase 6.0 acepta `base_dir` para calcular `source` y `document_id` relativos.
   - `src/ingestion/pdf_reader.py`: Lector de PDF.
   - `src/ingestion/office_reader.py`: Lector unificado o separado para archivos Office (`.docx` / `.pptx`).
   - `src/ingestion/html_reader.py`: Adaptador especializado para HTML mediante BeautifulSoup.
   - `src/ingestion/markdown_reader.py`: Adaptador especializado para Markdown mediante markdown-it-py.
   - `src/ingestion/code_reader.py`: Adaptador especializado para código fuente mediante Tree-sitter.
+  - `src/ingestion/factory.py`: `build_default_pipeline(base_dir)`, registra los lectores de todos los formatos (añadido en la Fase 6.0).
   - Descartado:
     - `src/ingestion/docling_reader.py`: Adaptador especializado para PDF y Office mediante Docling. Por no poder incluir Docling
 * **Nota de Adaptación Tecnológica:** Se ha sustituido *Docling* por adaptadores especializados ligeros (`pymupdf`, `python-docx` y `python-pptx`) para garantizar una compatibilidad estricta con Python 3.11, el ecosistema CUDA y los límites de hardware locales sin conflictos de dependencias.
@@ -105,7 +106,7 @@ Decisión de arquitectura definitiva:
 * **Objetivo:** generar embeddings de los chunks y almacenarlos junto con sus metadatos en un índice vectorial local y persistente.
 * **Ubicación:** `src/embeddings/` y `data/indexes/`.
 * **Tecnologías:** `intfloat/multilingual-e5-small` (CPU, FP32), Sentence Transformers 6.2.0, PyTorch y Qdrant en modo local persistente (`qdrant-client` 1.20.0, `urllib3` 2.8.0).
-* **Datos:** documentos originales en `data/documents/`; índice persistente en `data/indexes/qdrant_db/` (no se versiona).
+* **Datos:** documentos originales en `data/documents/`; índice persistente en `data/indexes/qdrant_db/` (no se versiona). El constructor de `VectorStore` acepta `collection_name` y `persist_dir`; la Fase 6 usa un segundo índice, `data/indexes/eval_qdrant_db/`, para la evaluación.
 * **Estructura de archivos implementada:**
   - `src/embeddings/embedder.py`: `Embedder`. Carga el modelo en CPU, aplica los prefijos `passage:` y `query:`, normaliza los vectores (384 dimensiones), fija `max_seq_length` en 512 tokens, avisa en el log de los fragmentos que se truncarían y expone `count_tokens()`.
   - `src/embeddings/vector_store.py`: `VectorStore` y `chunk_to_payload`. Qdrant local con distancia coseno, `add_chunks` (`upsert` por lotes), `delete_by_document`, `search` (con filtros por metadatos, mediante `query_points`), `scroll_all` (recorrido de la colección para construir BM25 en la Fase 4), `count` y `close`.
@@ -121,7 +122,7 @@ Decisión de arquitectura definitiva:
   - `qdrant-client` 1.0.1: era la única versión resoluble, porque no admite el modo local ni `query_points`.
 * **Nota de adaptación tecnológica:** el índice de PyTorch `cu130` alojaba una copia antigua de `urllib3` (1.26.13) y uv, por defecto, solo consulta el primer índice que contiene un paquete. Todas las versiones modernas de `qdrant-client` exigen `urllib3>=1.26.14`, por lo que no había solución y se resolvía la 1.0.1. Se ha declarado el índice con `explicit = true`, de modo que solo se usa para `torch`; el resto de paquetes proceden de PyPI. `torch` se mantiene en 2.14.1+cu130 con CUDA operativa.
 * **Registrado en la Fase 5 (`scripts/ingest.py`, corpus de prueba de 9 archivos: los tres `.md` del proyecto y 6 archivos de `src/retrieval/`):** 180 chunks indexados, 2 de ellos sobre los 512 tokens del modelo (1,1 %, ambos funciones largas de código que se truncan al embeber) y 7,1 s de embeddings en CPU (unos 40 ms por chunk).
-* **Pendiente de registrar:** resultados formales de la validación de calidad de recuperación de `intfloat/multilingual-e5-small` con código y documentación (consultas, aciertos en el top 5, casos fallidos). La comparación con BM25 y la búsqueda híbrida se realizará en la Fase 6.
+* **Validación de calidad de recuperación:** la primera comparación de `intfloat/multilingual-e5-small` con BM25 y la búsqueda híbrida se hizo en la Fase 6 (línea base provisional sobre un dataset en borrador). Pendiente de registrar los resultados formales tras revisar el dataset.
 * **Resultado:** índice vectorial local consultable y persistente.
 * **Estado de la fase:** FINALIZADA.
 
@@ -191,29 +192,58 @@ Decisión de arquitectura definitiva:
   - Inyección: una orden dentro de un documento fue obedecida hasta que `sanitize` la eliminó; con el saneamiento la defensa funcionó en el caso probado, y se considera básica, no infalible.
 * **Observación sobre recuperación:** para "¿Qué hace HybridRetriever?" el top 5 solo contenía fragmentos de los tres `.md` y ninguno de `hybrid.py`, y la respuesta fue imprecisa. Se medirá en la Fase 6 (consultas por identificador, peso del BM25 y efecto de la longitud de los chunks de código).
 * **Deuda técnica detectada:**
-  - Los cinco lectores guardan en `source` la ruta absoluta y derivan `document_id` de `Path.as_uri()`, que exige rutas absolutas. Las citas muestran rutas largas de la máquina y, si el proyecto se mueve, el mismo archivo obtiene otro `document_id`, por lo que `delete_by_document` no limpia lo anterior y la reindexación duplica chunks. Corrección prevista: que el lector reciba una raíz (`base_dir`) y calcule `source` y `document_id` a partir de la ruta relativa, como cambio propio con sus pruebas.
-  - `IngestionPipeline` no registra lectores por defecto: el registro está en `build_pipeline()` de `scripts/ingest.py`. Conviene moverlo al propio pipeline o a una fábrica.
+  - **Resuelta en la Fase 6.0.** Los cinco lectores guardaban en `source` la ruta absoluta y derivaban `document_id` de `Path.as_uri()`, por lo que las citas mostraban rutas largas de la máquina y, al mover el proyecto, el mismo archivo obtenía otro `document_id` y la reindexación duplicaba chunks. Se corrigió en `IngestionPipeline` con `base_dir` (ver Fase 6).
+  - **Resuelta en la Fase 6.0.** `IngestionPipeline` no registraba lectores por defecto (el registro estaba en `build_pipeline()` de `scripts/ingest.py`); ahora lo hace `build_default_pipeline()` en `src/ingestion/factory.py`.
 * **Aplazado:** LangChain / LangGraph. No son necesarios por la sencillez del flujo actual (`retrieve -> build_prompt -> generate -> validate`), que exige control directo del presupuesto de tokens. Se reconsideran en fases futuras (ver "Líneas futuras").
 * **Nota de adaptación tecnológica:** el generador se carga desde `models/` con `local_files_only=True` para que el proyecto funcione sin internet; `from_pretrained` consultaba Hugging Face en cada arranque.
 * **Resultado:** `RAGGenerator` genera respuestas a partir del índice local, con referencias validadas estructuralmente y soporte de streaming para la Fase 7.
 * **Estado de la fase:** FINALIZADA.
 
-## Fase 6. Evaluación
+## Fase 6. Evaluación (En curso)
 
 * **Objetivo:** implementar el conjunto de evaluación y medir Retrieval (semántica, léxica e híbrida), Generation y End-to-End.
-* **Ubicación:** `tests/` para los casos y pruebas; los componentes propios del pipeline de evaluación se ubicarán en `src/evaluation/`.
-* **Tecnologías:** Python y métricas implementadas inicialmente en el proyecto. Ragas o DeepEval podrán estudiarse como complementos.
-* **Estado:**
-* Incluye la evaluación comparativa de la recuperación de `intfloat/multilingual-e5-small` frente a la búsqueda léxica e híbrida.
-* Se contempla la posibilidad de comparar los resultados con y sin reranking si en el futuro se decide evaluar un modelo de reranking.
-
-
-* Debe medir las limitaciones observadas en la Fase 5: citas ausentes, abstención ante contexto irrelevante, copia del contexto, idioma y recuperación por identificadores.
-* Parámetros a ajustar con los resultados: reserva de 512 tokens para la respuesta, 500 de historial, 2.500 de contexto RAG y máximo de 5 fragmentos.
-* Experimento previsto, variando solo el modelo: un generador mayor (por ejemplo, un 3B en NF4) si el 1,5B no cita ni se abstiene de forma aceptable. Debe comprobarse antes su encaje en 4 GB de VRAM.
-* Valorar, con datos, un umbral mínimo de relevancia de recuperación que fuerce el caso "sin resultados" (hoy descartado en §7.3 de `TECH_STACK.md`).
-
-* **Resultado:** ejecuciones reproducibles y resultados en JSON que permitan comparar configuraciones.
+* **Ubicación:** `src/evaluation/` (componentes del pipeline de evaluación), `tests/` (pruebas) y `tests/eval/` (corpus congelado, dataset, volcado de chunks y resultados).
+* **Tecnologías:** Python y métricas implementadas en el proyecto. Ragas o DeepEval podrán estudiarse como complementos; no se han incorporado.
+* **Alcance previsto:**
+  - Evaluación comparativa de la recuperación de `intfloat/multilingual-e5-small` frente a la búsqueda léxica e híbrida.
+  - Comparación con y sin reranking, solo si en el futuro se decide evaluar un modelo de reranking.
+  - Medición de las limitaciones observadas en la Fase 5: citas ausentes, abstención ante contexto irrelevante, copia del contexto, idioma y recuperación por identificadores.
+  - Ajuste con los resultados de los parámetros de la Fase 5: reserva de 512 tokens para la respuesta, 500 de historial, 2.500 de contexto RAG y máximo de 5 fragmentos.
+  - Experimento previsto, variando solo el modelo: un generador mayor (por ejemplo, un 3B en NF4) si el 1,5B no cita ni se abstiene de forma aceptable. Debe comprobarse antes su encaje en 4 GB de VRAM.
+  - Valorar, con datos, un umbral mínimo de relevancia de recuperación que fuerce el caso "sin resultados" (hoy descartado en §7.3 de `TECH_STACK.md`).
+* **Subfases y estado:**
+  - **6.0 Identificadores estables (hecha; falta confirmar la suite completa).** `src/ingestion/base.py` añade `relative_source()` y `document_id_from_source()`; `IngestionPipeline(base_dir=...)` sobrescribe `source` (ruta relativa con `/`) y `document_id` (`uuid5` de esa ruta); sin `base_dir` conserva el comportamiento anterior. `src/ingestion/factory.py` aporta `build_default_pipeline(base_dir)`. Los lectores no se modificaron: se decidió normalizar en un único punto. `scripts/ingest.py` y `scripts/dump_chunks.py` aceptan `--docs-dir`, `--index-dir` y `--collection` (los valores por defecto son los de desarrollo). `tests/test_ingestion.py` se reescribió (14 pruebas, ejecución por confirmar). Con datos reales: la ingesta del corpus de prueba (9 archivos) dio 180 chunks, 2 de ellos sobre 512 tokens, y 7,3-7,6 s de embeddings en CPU; una segunda ejecución dejó el índice en 180 puntos, lo que confirma que el `document_id` relativo hace idempotente la reindexación.
+  - **6.1 Corpus congelado y dataset v1 (borrador).** Corpus en `tests/eval/corpus/local-llm-rag/` (los tres `.md` del proyecto y `retrieval/*.py`) con su propio índice, `data/indexes/eval_qdrant_db/`. Se congela porque los `.md` se reescriben en cada fase y las anclas del dataset dependen de números de línea y del índice de cada chunk. Dataset `tests/eval/dataset_v1.json` (versión `1.0-draft`): 35 preguntas (27 en español y 8 en inglés) y 112 anclas. Categorías: 14 de documentación, 6 de identificador, 4 de código, 4 multi-fuente, 2 ambiguas, 2 de información parcial y 3 sin respuesta documental. `scripts/check_dataset.py` comprueba que las 112 anclas se resuelven a un `chunk_id` actual (resultado: 112 de 112).
+  - **6.2 Métricas de recuperación (hecha y verificada).** `src/evaluation/metrics.py`: Recall@K, Precision@K, MRR@K y nDCG@K. `src/evaluation/dataset.py`: carga, validación y resolución de anclas. `tests/test_evaluation_metrics.py` (14 pruebas) y `tests/test_evaluation_dataset.py` (8 pruebas), todas superadas.
+  - **6.3 Runner y línea base provisional (hecha).** `src/evaluation/runner.py` y `scripts/run_eval.py` ejecutan las consultas en los tres modos y guardan un JSON en `tests/eval/results/` (id, fecha, versión del dataset, configuración, ranking de los 20 primeros, detalle de los 5 primeros con su grado, posición del primer relevante y puntuación del primer resultado). `tests/test_evaluation_runner.py` (7 pruebas superadas). `scripts/inspect_eval.py` muestra el detalle por consulta; pendiente de ejecutarlo con datos reales.
+  - **6.4 Evaluación de la generación (pendiente).** Primero comprobaciones automáticas, sin LLM-juez (un modelo de 1,5B no es fiable como juez): tasa de respuestas con cita válida, referencias inválidas, abstención en las consultas `no` y `partial`, idioma, copia del contexto y caracteres CJK. Se separará el fallo de recuperación (el contexto no contenía el fragmento necesario) del de generación. Faithfulness y Citation Accuracy semántica, con revisión humana sobre una muestra. Requiere GPU. No hay código en el repositorio todavía.
+  - **6.5 Experimentos de una variable cada vez (pendiente).** Peso de BM25 en la fusión (`reciprocal_rank_fusion` ya admite `weights`; falta comprobar si `HybridRetriever` los expone), tamaño y solape de los chunks de código, umbral de relevancia y, si hace falta, un generador de 3B en NF4.
+* **Decisiones de implementación:**
+  - Los grados 0-3 se asignan sobre anclas `[source, start_line, end_line, chunk_prefix, grade]` y no sobre `chunk_id` fijos: el `chunk_id` es `uuid5(document_id + índice del chunk)` y cambia si se edita el documento o se modifica el chunking. El prefijo del `chunk_id` detecta esa deriva.
+  - `answerable` toma tres valores (`yes`, `partial`, `no`) y no es un booleano, para cubrir las tres situaciones de §11.4 de `TECH_STACK.md`.
+  - nDCG con ganancia `2^grado - 1`. Precision@K divide siempre por K, para que un buscador que devuelve menos de K resultados (BM25 descarta los de puntuación 0) no salga favorecido. Las consultas sin fragmentos relevantes devuelven `None` y se excluyen de las medias, que informan de cuántas consultas cuentan.
+  - El runner exige `limit >= 20` y recibe el retriever ya construido, de modo que se prueba con uno simulado.
+  - Alcance de la v1 del producto: una colección general (manuales de lenguajes y buenas prácticas, más el código del proyecto en el que se trabaje). Los documentos por proyecto quedan para la v2; los proyectos solo organizan conversaciones y fijan el modo.
+* **Línea base provisional** (`eval_20261129_174700_baseline`, dataset `1.0-draft`, 32 consultas con fragmentos relevantes). Los grados del dataset están sin revisar y la muestra es pequeña, por lo que las diferencias entre modos no son concluyentes:
+  - Semántico: Recall@20 0,847, MRR@20 0,855, nDCG@5 0,594, Precision@5 0,400.
+  - Léxico: Recall@20 0,814, MRR@20 0,726, nDCG@5 0,520, Precision@5 0,375.
+  - Híbrido: Recall@20 0,881, MRR@20 0,875, nDCG@5 0,615, Precision@5 0,419.
+  - nDCG@5 por categoría (semántico / léxico / híbrido): identificador 0,449 / 0,491 / 0,569; código 0,542 / 0,644 / 0,597; documentación 0,694 / 0,490 / 0,641; multi-fuente 0,636 / 0,614 / 0,629; parcial 0,844 / 0,761 / 0,830; ambiguas 0,095 / 0,137 / 0,359 (solo 2 consultas).
+  - Consultas sin ningún fragmento relevante en el top 5: semántico, `q25` (ninguno en el top 20) y `q29` (puesto 11); léxico, `q01` (puesto 8), `q11` (ninguno) y `q29` (puesto 10); híbrido, `q25` (puesto 9) y `q29` (puesto 17).
+  - Puntuación media del primer resultado según `answerable` (`no` / `partial` / `yes`): semántico 0,844 / 0,868 / 0,880; léxico 13,3 / 13,0 / 17,7; híbrido ≈ 0,032 en los tres casos, porque la puntuación RRF depende de la posición. Con solo 3 consultas `no`, no es base suficiente para decidir un umbral de relevancia.
+  - "Relevante" incluye cualquier ancla con grado mayor que 0, de modo que `first_relevant_rank` no distingue si el fragmento hallado es el de grado 3 (p. ej. `hybrid.py` en `q01`). Falta comprobarlo con `scripts/inspect_eval.py`.
+* **Observaciones sobre el chunking** (vistas en el volcado de `tests/eval/chunks_dump.jsonl`, sin medir de forma sistemática): hay chunks de una sola línea que son solo un título, separados de su cuerpo; el campo `section` casi no se rellena en los `.md`; y en el código conviven el chunk de una clase con los de sus métodos, así que el mismo código puede ocupar varios huecos del top 5.
+* **Prueba de humo de generación tras la Fase 6.0** (4 consultas, `scripts/smoke_pipeline.py`, con un índice de desarrollo que contenía versiones desactualizadas de los documentos): las fuentes salen con rutas relativas, y se reproducen las limitaciones de la Fase 5. Ninguna de las 4 respuestas citó fragmentos (`uncited=True`); una copió la etiqueta `[DOCUMENT S1]` en lugar de explicar el motivo; la pregunta sobre Kubernetes, sin información en el corpus, recibió un tutorial genérico sin aviso y con caracteres chinos; y en la consulta sobre `HybridRetriever` los 5 fragmentos fueron `.md`, ninguno de `hybrid.py`. Son 4 ejecuciones deterministas: confirman, pero no cuantifican.
+* **Pendiente:**
+  - Confirmar la suite completa (`uv run python -m pytest -q`) tras 6.0 y que ningún archivo importe ya `build_pipeline` de `scripts/ingest.py`.
+  - Reconstruir el índice de desarrollo con los documentos actuales en una subcarpeta por fuente (el actual contiene versiones antiguas).
+  - Medir los defectos de chunking sobre el volcado y decidir con datos si hay que modificar el chunker (cambiaría los `chunk_id` y obligaría a regenerar el volcado y a repetir `check_dataset`).
+  - Ejecutar `scripts/inspect_eval.py` con `q01`, `q11`, `q25` y `q29` y decidir si se conserva.
+  - Revisar los grados de las 14 preguntas marcadas con `uncertain` y las respuestas esperadas de las preguntas de código; ampliar las consultas sin respuesta (hoy 3) y subir la versión del dataset a `1.0`.
+  - Repetir la línea base con el dataset revisado y comprobar que dos ejecuciones dan las mismas métricas.
+  - Completar 6.4 y 6.5.
+  - Decidir qué manuales se añaden al corpus (lenguaje, formato, idioma y licencia) y medir la escala con miles de chunks (tiempo de embeddings, `refresh()` de BM25, memoria y latencia de consulta).
+* **Resultado esperado:** ejecuciones reproducibles y resultados en JSON que permitan comparar configuraciones.
 
 ## Fase 7. API backend
 
@@ -221,6 +251,7 @@ Decisión de arquitectura definitiva:
 * **Ubicación:** `src/api/`.
 * **Tecnologías:** FastAPI, REST y Server-Sent Events (SSE).
 * **Entrada disponible de la Fase 5:** `RAGGenerator.answer()` y `RAGGenerator.answer_stream()` (emite `("token", str)` y `("done", GenerationResult)`). El modo local de Qdrant admite un único proceso, y `generate_stream` es un generador síncrono: habrá que ejecutarlo fuera del bucle de eventos de FastAPI.
+* **Gestión de documentos (v1, colección general):** endpoints para subir o reemplazar, listar (con su número de chunks) y borrar documentos, con ingesta en segundo plano y estado de progreso (embeber en CPU cuesta unos 40 ms por chunk). La API será el único proceso que abra `VectorStore` y tras cada alta o baja llamará a `HybridRetriever.refresh()`. Requiere añadir `list_documents()` a `VectorStore` (hoy solo existe `scroll_all`).
 * **Resultado:** API capaz de gestionar solicitudes y coordinar el acceso al motor RAG.
 
 ## Fase 8. Interfaz web
@@ -229,6 +260,7 @@ Decisión de arquitectura definitiva:
 * **Ubicación:** `frontend/`.
 * **Tecnologías:** React y Vite.
 * **Comunicación:** API REST y SSE.
+* **Funcionalidades de la v1:** gestión de proyectos y conversaciones (cada proyecto fija el modo `PROGRAMMER` / `CONSULTANT`) y una sección para añadir y quitar documentos de la colección general, que solo ofrece las extensiones con lector registrado. Los documentos por proyecto quedan para la v2.
 * **Resultado:** interfaz web conectada al backend.
 
 ## Líneas futuras
@@ -236,7 +268,10 @@ Decisión de arquitectura definitiva:
 * Cliente CLI y integración con VS Code, como clientes de la API de la Fase 7 (no requieren cambios en el motor RAG).
 * Flujos de metodologías ágiles (user stories) y enfoque de programación orientada a modelos: flujos de varios pasos (analizar, descomponer, generar, validar, iterar) con estado, ramas y reintentos.
 * Valorar LangGraph, y LangChain si aporta algo, para esos flujos. Los pasos de `src/generation/` son funciones separadas y podrían envolverse como nodos de un grafo sin reescribirse. Aplazado, no descartado.
-* Rutas relativas en `source` y `document_id` (deuda técnica de la Fase 5).
+* Documentos por proyecto (v2): etiqueta de proyecto en el payload y filtro en la recuperación; el asistente podría consultar el código del proyecto activo. En la v1 el código del proyecto de trabajo se ingiere en la colección general.
+* Ingesta incremental: ignorar carpetas como `.venv/`, `.git/`, `node_modules/` o `__pycache__/`, omitir en silencio las extensiones sin lector, un `--prune` que borre del índice los documentos cuyo archivo ya no existe y llamar a `refresh()` de BM25 tras reindexar.
+* Más gramáticas de Tree-sitter: el chunker por AST solo cubre Python, y el resto del código se trata como texto.
+* Si la colección crece (bibliotecas de manuales), valorar Qdrant como servidor local; el límite práctico del modo local no se ha medido.
 
 ---
 
@@ -244,24 +279,25 @@ Decisión de arquitectura definitiva:
 
 **1. Cambios realizados:**
 
-* **Fase 5:** marcada como completada. Se documentan los archivos implementados en `src/generation/`, `src/model_paths.py` y `scripts/`, los parámetros por defecto, las mediciones (system prompt de 212-223 tokens, VRAM pico de unos 1,2 GB) y las pruebas de `tests/test_generation.py`.
-* **Fase 3:** registrados los datos de la ingesta del corpus de prueba (180 chunks, 2 sobre 512 tokens, 7,1 s de embeddings en CPU).
-* **Fases 6 y 7:** ajustado el alcance con lo observado en la Fase 5.
-* Añadida la sección "Líneas futuras".
+* **Fase 6:** pasa a "En curso" y se detalla por subfases (6.0 a 6.5), con lo hecho y verificado, lo hecho sin verificar y lo pendiente.
+* **Fase 5:** la deuda técnica de rutas absolutas y de registro de lectores se marca como resuelta en la Fase 6.0.
+* **Fases 1 y 3:** se anotan `factory.py` y `base_dir` (Fase 1), y el segundo índice de evaluación y los parámetros de `VectorStore` (Fase 3).
+* **Fases 7 y 8:** se añade la gestión de documentos de la colección general.
+* **Líneas futuras:** documentos por proyecto (v2), ingesta incremental, más gramáticas y Qdrant como servidor.
 
 **2. Decisiones reflejadas:**
 
-* LangChain / LangGraph aplazado (no descartado) por la sencillez del flujo actual.
-* Presupuestos medidos con el tokenizador de Qwen y la plantilla de chat.
-* Decisiones que se toman en código y no en el prompt: caso "sin resultados" e idioma.
-* Saneamiento de delimitadores y de órdenes triviales dentro de los documentos.
-* Modelos locales en `models/`, cargados con `local_files_only=True`.
-* Mantenimiento de la exclusión del reranking en la versión inicial.
+* `source` y `document_id` relativos, normalizados en `IngestionPipeline` y no en los lectores.
+* Corpus de evaluación congelado en `tests/eval/corpus/` con índice propio; dataset anclado por archivo, líneas y prefijo de `chunk_id`.
+* `answerable` con tres valores; métricas con las convenciones de `None`, ganancia exponencial y Precision@K con denominador K.
+* v1 con una colección general; documentos por proyecto en la v2.
+* Primero comprobaciones automáticas de generación, y un LLM-juez solo si hace falta.
 
-**3. Tareas que continúan pendientes:**
+**3. Datos y comprobaciones pendientes (no se han dado por supuestos):**
 
-* Medir en la Fase 6 las limitaciones del modelo de 1,5B (citas, abstención, copia del contexto, idioma) y la recuperación por identificadores.
-* Registrar el recuento actual de `tests/test_generation.py` (incluye las pruebas de idioma) y la versión de `rank-bm25` (ver `uv.lock`).
-* Registrar la versión exacta de `transformers` y `accelerate` (ver `uv.lock`).
-* Corregir las rutas absolutas en `source` y `document_id`.
-* Comparar formalmente la recuperación semántica, léxica e híbrida (Fase 6).
+* Resultado de `uv run python -m pytest -q` tras 6.0 (solo constan como superadas las pruebas de métricas, dataset y runner).
+* Reconstruir el índice de desarrollo; el que se usó en la prueba de humo contenía versiones antiguas de los documentos.
+* Revisión humana de los grados del dataset y de las respuestas esperadas de código; ampliar las consultas sin respuesta.
+* Medición sistemática de los defectos de chunking y comprobación de si `hybrid.py` llega al top 5 en `q01`.
+* Evaluación de la generación (6.4), experimentos (6.5) y prueba de escala.
+* Registrar el recuento actual de `tests/test_generation.py`, la versión de `rank-bm25` y las versiones exactas de `transformers` y `accelerate` (ver `uv.lock`).

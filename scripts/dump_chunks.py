@@ -59,6 +59,10 @@ def main() -> None:
 
     with open(out_dir / "chunks_dump.jsonl", "w", encoding="utf-8") as f:
         for r in rows:
+            f.write(json.dumps({k: v for k, v in r.items() if k != "content"}, ensure_ascii=False) + "\n")
+
+    with open(out_dir / "chunks_full.jsonl", "w", encoding="utf-8") as f:
+        for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
     with open(out_dir / "chunks_index.txt", "w", encoding="utf-8") as f:

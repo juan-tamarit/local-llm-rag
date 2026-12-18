@@ -20,15 +20,20 @@ local-llm-rag/
 ├── frontend/                    # Aplicación web React + Vite (Fase 8, pendiente)
 ├── scripts/                     # Utilidades ejecutables con `uv run python -m scripts.<nombre>`
 │   ├── download_models.py       # Descarga única (con internet) de los modelos a models/
-│   ├── ingest.py                # Ingesta -> chunking -> embeddings -> indexación en Qdrant
+│   ├── ingest.py                # Ingesta -> chunking -> embeddings -> indexación en Qdrant (--docs-dir, --index-dir, --collection)
+│   ├── dump_chunks.py           # Vuelca los chunks de un índice a jsonl (referencia para anclar el dataset de evaluación)
+│   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
+│   ├── run_eval.py              # Evaluación de recuperación (semántica, léxica, híbrida) -> JSON en tests/eval/results/
+│   ├── inspect_eval.py          # Detalle por consulta de un resultado de evaluación (pendiente de validar con datos reales)
 │   ├── smoke_llm.py             # Prueba de humo del generador y del prompt (requiere GPU)
 │   └── smoke_pipeline.py        # Prueba de humo de RAGGenerator con el índice real
 ├── models/                      # Modelos descargados para uso offline (no versionar)
 ├── src/
 │   ├── model_paths.py           # local_model_path(): resuelve la carpeta local de cada modelo en models/
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
-│   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader
-│   │   ├── pipeline.py          # IngestionPipeline: extensión -> lector
+│   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
+│   │   ├── pipeline.py          # IngestionPipeline: extensión -> lector; con base_dir normaliza source y document_id (rutas relativas)
+│   │   ├── factory.py           # build_default_pipeline(base_dir): registra los lectores de todos los formatos
 │   │   ├── pdf_reader.py        # PDF (PyMuPDF)
 │   │   ├── office_reader.py     # .docx / .pptx (python-docx, python-pptx)
 │   │   ├── html_reader.py       # HTML (BeautifulSoup)
@@ -59,15 +64,28 @@ local-llm-rag/
 │   │   ├── citations.py         # Extracción y validación estructural de referencias [S#]
 │   │   └── pipeline.py          # RAGGenerator: consulta -> retrieval -> prompt -> LLM -> respuesta validada
 │   ├── api/                     # API FastAPI (pendiente)
-│   └── evaluation/              # Evaluación del pipeline RAG (pendiente)
-├── data/
-│   ├── documents/               # Documentos fuente
-│   └── indexes/                 # Índices y datos persistentes (qdrant_db/, no versionar)
+│   └── evaluation/              # Evaluación del pipeline RAG (Fase 6 en curso: generación y end-to-end, pendientes)
+│       ├── metrics.py           # Recall@K, Precision@K, MRR@K y nDCG@K (funciones puras)
+│       ├── dataset.py           # Carga, validación del dataset y resolución de anclas a chunk_id
+│       └── runner.py            # Ejecuta las consultas en los tres modos y calcula métricas por consulta y agregadas
+├── data/                        # Estado local (no versionar)
+│   ├── documents/               # Biblioteca de documentos fuente: una subcarpeta por fuente (p. ej. local-llm-rag/, manuales/)
+│   └── indexes/                 # Índices persistentes: qdrant_db/ (desarrollo) y eval_qdrant_db/ (evaluación)
 └── tests/
+    ├── test_ingestion.py        # Lectores, pipeline, rutas relativas, document_id estable y fábrica
     ├── test_processing.py       # Pruebas del módulo de procesamiento
     ├── test_embeddings.py       # Pruebas de embeddings y almacén vectorial (Qdrant)
     ├── test_retrieval.py        # Pruebas de recuperación: tokenizador, RRF, BM25 y búsqueda híbrida
-    └── test_generation.py       # Pruebas de la lógica pura de generación (sin GPU): contexto, historial, prompt, citas, saneamiento e idioma
+    ├── test_generation.py       # Pruebas de la lógica pura de generación (sin GPU): contexto, historial, prompt, citas, saneamiento e idioma
+    ├── test_evaluation_metrics.py   # Métricas de recuperación
+    ├── test_evaluation_dataset.py   # Validación del dataset y resolución de anclas
+    ├── test_evaluation_runner.py    # Runner con un retriever simulado
+    └── eval/                    # Material de evaluación (se versiona; los índices no)
+        ├── corpus/              # Corpus congelado (local-llm-rag/: los tres .md y src/retrieval/)
+        ├── dataset_v1.json      # Dataset de evaluación (borrador pendiente de revisión)
+        ├── chunks_dump.jsonl    # Volcado de los chunks del corpus congelado
+        ├── chunks_index.txt     # Índice compacto del volcado
+        └── results/             # Resultados de las ejecuciones (JSON)
 ```
 
 Los módulos marcados como pendientes se incorporarán progresivamente al implementar cada fase (ver `PLAN_IMPLEMENTACION.md`). El reranking no forma parte de la versión inicial; si se incorpora, será una etapa desacoplada dentro de `src/retrieval/`.
@@ -78,7 +96,7 @@ Los módulos marcados como pendientes se incorporarán progresivamente al implem
 - `uv.lock` registra las versiones resueltas para reproducir el entorno.
 - `.python-version` fija la versión de Python utilizada por `uv`.
 - `.venv/` contiene el entorno virtual local y debe permanecer fuera del control de versiones.
-- `.gitignore` excluye, como mínimo, `.venv/`, `models/`, `data/indexes/qdrant_db/`, cachés, secretos y artefactos locales que no deban versionarse.
+- `.gitignore` excluye, como mínimo, `.venv/`, `models/`, `data/indexes/qdrant_db/`, `data/indexes/eval_qdrant_db/`, cachés, secretos y artefactos locales que no deban versionarse.
 - El índice de PyTorch (`cu130`) se declara con `explicit = true` y solo se usa para `torch`; los demás paquetes proceden de PyPI. Así se evita que la copia antigua de `urllib3` del índice de PyTorch bloquee la resolución de `qdrant-client`.
 
 Comandos habituales:
@@ -96,7 +114,7 @@ No se utilizará `requirements.txt` como mecanismo principal de gestión de depe
 - **Frontend (`frontend/`):** interfaz de usuario React + Vite.
 - **API (`src/api/`):** comunicación con los clientes mediante FastAPI, REST y SSE.
 - **Motor RAG (`src/ingestion/`, `src/processing/`, `src/embeddings/`, `src/retrieval/`, `src/generation/`):** ingesta, procesamiento, embeddings, recuperación y generación. Su lógica debe mantenerse desacoplada de la API y del frontend.
-- **Evaluación (`src/evaluation/`):** pipeline de evaluación independiente del pipeline de producción.
+- **Evaluación (`src/evaluation/`):** pipeline de evaluación independiente del pipeline de producción. Su material (corpus congelado, dataset y resultados) vive en `tests/eval/`.
 - **Datos (`data/`):** documentos originales e índices locales.
 - **Pruebas (`tests/`):** pruebas automatizadas y conjunto de evaluación.
 
@@ -111,11 +129,11 @@ Archivo  ->  [ingestion]  ->  ExtractedDocument  ->  [processing]  ->  Chunk  ->
 Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generation]  ->  GenerationResult
 ```
 
-- `ExtractedDocument` y `DocumentMetadata` (`src/ingestion/base.py`): contenido extraído y metadatos de procedencia. Todo lector hereda de `BaseReader`, y `IngestionPipeline` elige el lector según la extensión. `IngestionPipeline` arranca sin lectores: hay que registrarlos con `register_reader` (ver `build_pipeline()` en `scripts/ingest.py`). Los lectores guardan en `source` la ruta absoluta y derivan `document_id` de ella con `Path.as_uri()` (deuda técnica registrada en la Fase 5: ver `PLAN_IMPLEMENTACION.md`).
-- `Chunk` y `ChunkMetadata` (`src/processing/base.py`): fragmento con metadatos de contexto (líneas de inicio y fin, sección, elemento contenedor y lenguaje). Todo chunker hereda de `BaseChunker`.
+- `ExtractedDocument` y `DocumentMetadata` (`src/ingestion/base.py`): contenido extraído y metadatos de procedencia. Todo lector hereda de `BaseReader`, y `IngestionPipeline` elige el lector según la extensión. `IngestionPipeline` arranca sin lectores: se registran con `register_reader` o se obtiene un pipeline completo con `build_default_pipeline(base_dir)` (`src/ingestion/factory.py`). Con `base_dir`, el pipeline sustituye `source` por la ruta relativa a esa raíz (con `/` como separador) y deriva `document_id` de ella (`document_id_from_source`), de modo que ni `source` ni `document_id` dependen de dónde esté el proyecto; sin `base_dir` se conserva lo que devuelva el lector (ruta absoluta). Conviene una subcarpeta por fuente bajo la raíz para que dos archivos con el mismo nombre no colisionen (deuda técnica de la Fase 5, resuelta en la Fase 6.0).
+- `Chunk` y `ChunkMetadata` (`src/processing/base.py`): fragmento con metadatos de contexto (líneas de inicio y fin, sección, elemento contenedor y lenguaje). Todo chunker hereda de `BaseChunker`. El `chunk_id` es un `uuid5` de `document_id` más el índice del chunk dentro del documento (`_chunk_{idx}` en el texto y `_code_chunk_{idx}` en el código): es estable al mover el proyecto o reindexar, pero cambia si se edita el documento o se modifica el chunking.
 
 - `Embedder` (`src/embeddings/embedder.py`): recibe textos y devuelve vectores normalizados de 384 dimensiones; aplica los prefijos `passage:` (chunks) y `query:` (consultas).
-- `VectorStore` (`src/embeddings/vector_store.py`): recibe `Chunk` y sus vectores. `chunk_to_payload` convierte el `Chunk` en el payload de Qdrant (`content`, `chunk_id`, `document_id`, `source`, `content_type`, `language`, `start_line`, `end_line`, `section`, `parent`, `format` y `extra_info`). Devuelve resultados como diccionarios con `id`, `score` y `payload`, que consume la capa de recuperación.
+- `VectorStore` (`src/embeddings/vector_store.py`): recibe `Chunk` y sus vectores. `chunk_to_payload` convierte el `Chunk` en el payload de Qdrant (`content`, `chunk_id`, `document_id`, `source`, `content_type`, `language`, `start_line`, `end_line`, `section`, `parent`, `format` y `extra_info`). Devuelve resultados como diccionarios con `id`, `score` y `payload`, que consume la capa de recuperación. Se construye con `collection_name` y `persist_dir`, lo que permite mantener un índice de desarrollo y otro de evaluación (cada carpeta se bloquea por separado).
 - `RetrievalResult` (`src/retrieval/base.py`): resultado de la recuperación, con `chunk_id`, `score`, `payload` (el del `Chunk` indexado) y la trazabilidad por buscador (`semantic_rank`, `lexical_rank`, `semantic_score`, `lexical_score`). `BM25Index.search` devuelve diccionarios con el mismo formato que `VectorStore.search` (`id`, `score`, `payload`), y `HybridRetriever` ofrece `search_semantic`, `search_lexical` y `search_hybrid`, que devuelven `list[RetrievalResult]`. Un futuro reranker se aplicaría sobre la salida de `search_hybrid`.
 
 - `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`, `max_history_tokens=500`, `max_new_tokens=512`).
@@ -124,5 +142,9 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 - `GenerationResult` (`src/generation/base.py`): `answer`, `cited_refs` (válidas), `invalid_refs`, `sources` (referencia, `chunk_id`, `source` y líneas de los fragmentos realmente citados), `context_chunks` y `uncited` (había contexto pero la respuesta no cita ningún fragmento válido).
 - `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite `("token", str)` y al final `("done", GenerationResult)`, pensado para SSE en la Fase 7. Recibe `HybridRetriever`, `LLM` y `TokenCounter` ya construidos, sin conocer FastAPI ni el frontend.
 - La validación de referencias es solo estructural (el identificador citado existe entre los fragmentos proporcionados); la correspondencia semántica entre afirmación y fuente se evalúa en la Fase 6.
+
+- Dataset de evaluación (`tests/eval/dataset_v1.json`, `src/evaluation/dataset.py`): cada pregunta tiene `id`, `query`, `lang`, `category`, `answerable` (`yes` / `partial` / `no`), `expected_answer` y `relevant`, una lista de anclas `[source, start_line, end_line, chunk_prefix, grade]` con grados 0-3. Las anclas se resuelven a `chunk_id` contra `chunks_dump.jsonl`; si el prefijo no coincide (cambio de corpus o de chunking) se detecta como deriva. `resolve_relevance` devuelve `{query_id: {chunk_id: grado}}`, el formato que consume `metrics.py`.
+- Métricas (`src/evaluation/metrics.py`): reciben la lista ordenada de `chunk_id` y el diccionario de grados. Devuelven `None` cuando la consulta no tiene fragmentos relevantes, y `aggregate` ignora esos casos e informa de cuántas consultas cuentan (`n`).
+- Runner (`src/evaluation/runner.py`): recibe cualquier objeto con `search_semantic`, `search_lexical` y `search_hybrid` y devuelve un resultado serializable a JSON: métricas por consulta, resumen global, por categoría y por idioma. No conoce Qdrant ni los modelos.
 
 Los módulos posteriores (recuperación, generación) consumen únicamente `Chunk` o los payloads derivados de él, sin conocer el formato de origen. La generación recibe los `RetrievalResult` y trabaja con su `payload`.
