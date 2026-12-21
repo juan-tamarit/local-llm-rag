@@ -4,7 +4,9 @@ import uuid
 from src.ingestion.base import DocumentMetadata, ExtractedDocument
 from src.processing.code_splitter import CodeSplitter
 from src.processing.text_splitter import RecursiveTextSplitter
-
+import re
+PARAS = [f"Párrafo {i} " + "palabra " * 40 for i in range(12)]
+LONG_DOC = "# Doc\n\n" + "\n\n".join(PARAS)
 
 def test_recursive_text_splitter():
   """Valida la fragmentación recursiva de documentos de prosa/Markdown."""
@@ -78,3 +80,62 @@ def test_code_splitter_ast_functions():
     assert chunk.language == "python"
     assert chunk.metadata.start_line is not None
     assert chunk.metadata.end_line is not None
+
+def _doc(text):
+  return ExtractedDocument(
+      document_id=str(uuid.uuid4()),
+      source="doc.md",
+      content_type="documentation",
+      raw_content=text,
+      language="markdown",
+      metadata=DocumentMetadata(format=".md"),
+  )
+
+
+def test_heading_stays_with_body():
+  """Un título no debe quedar como chunk aparte de su cuerpo."""
+  text = "# A\n\n## B\n\n" + "palabra " * 80
+  chunks = RecursiveTextSplitter().chunk(_doc(text))
+  assert len(chunks) == 1
+  assert "# A" in chunks[0].content and "palabra" in chunks[0].content
+
+
+def test_no_empty_or_separator_chunks():
+  text = "# A\n\ntexto uno\n\n\n\n\n---\n\n## B\n\ntexto dos\n"
+  chunks = RecursiveTextSplitter().chunk(_doc(text))
+  assert chunks
+  for c in chunks:
+    assert re.search(r"\w", c.content)
+    assert c.content.strip() != "---"
+
+
+def test_section_and_parent():
+  text = "# Top\n\ntexto\n\n## Sub\n\ncuerpo"
+  chunks = RecursiveTextSplitter().chunk(_doc(text))
+  sub = [c for c in chunks if "cuerpo" in c.content][0]
+  assert sub.metadata.section == "Sub"
+  assert sub.metadata.parent == "Top"
+
+
+def test_line_numbers_match_source():
+  chunks = RecursiveTextSplitter().chunk(_doc(LONG_DOC))
+  assert len(chunks) > 1
+  lines = LONG_DOC.split("\n")
+  for c in chunks:
+    parts = c.content.split("\n")
+    assert lines[c.metadata.start_line - 1] == parts[0]
+    assert lines[c.metadata.end_line - 1].rstrip() == parts[-1]
+
+
+def test_headings_inside_code_fence_are_ignored():
+  text = "# T\n\nIntro.\n\n```bash\n# comentario\nls\n```\n\nFin."
+  chunks = RecursiveTextSplitter().chunk(_doc(text))
+  assert {c.metadata.section for c in chunks} == {"T"}
+
+
+def test_long_section_respects_max_and_keeps_all_text():
+  splitter = RecursiveTextSplitter()
+  chunks = splitter.chunk(_doc(LONG_DOC))
+  assert all(len(c.content) <= splitter.max_chunk_size for c in chunks)
+  for p in PARAS:
+    assert any(p.strip() in c.content for c in chunks)
