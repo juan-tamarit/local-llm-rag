@@ -101,12 +101,22 @@ def test_heading_stays_with_body():
 
 
 def test_no_empty_or_separator_chunks():
-  text = "# A\n\ntexto uno\n\n\n\n\n---\n\n## B\n\ntexto dos\n"
+  text = "# A\n\n\n\n\n" + "palabra " * 80 + "\n\n\n---\n\n## B\n\ntexto\n"
   chunks = RecursiveTextSplitter().chunk(_doc(text))
   assert chunks
   for c in chunks:
     assert re.search(r"\w", c.content)
     assert c.content.strip() != "---"
+
+
+def test_hard_split_keeps_indentation():
+  """Un bloque largo sin líneas en blanco se corta por línea sin perder la sangría."""
+  items = ["  - " + "palabra " * 12 for _ in range(30)]
+  text = "# T\n\n" + "\n".join(items)
+  chunks = RecursiveTextSplitter().chunk(_doc(text))
+  assert len(chunks) > 1
+  for c in chunks[1:]:
+    assert c.content.startswith("  - ")
 
 
 def test_section_and_parent():

@@ -231,8 +231,12 @@ class RecursiveTextSplitter(BaseChunker):
         cut = limit
       spans.append((pos, cut))
       pos = cut
-      while pos < end and text[pos] in "\r\n ":
-        pos += 1
+      if cut == nl:
+        while pos < end and text[pos] in "\r\n":
+          pos += 1
+      else:
+        while pos < end and text[pos] in "\r\n ":
+          pos += 1
     if pos < end:
       spans.append((pos, end))
     return spans

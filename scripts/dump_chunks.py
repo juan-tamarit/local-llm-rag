@@ -50,6 +50,7 @@ def main() -> None:
                 "start_line": p.get("start_line"),
                 "end_line": p.get("end_line"),
                 "n_chars": len(content),
+                "content": content,
                 "preview": " ".join(content[:PREVIEW_CHARS].split()),
             })
     finally:
