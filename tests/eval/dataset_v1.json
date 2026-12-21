@@ -1,0 +1,482 @@
+{
+  "version": "1.0-draft",
+  "corpus": "tests/eval/corpus",
+  "notes": "BORRADOR. Grados 0-3 (TECH_STACK.md 11.2) propuestos sin ver el texto completo de los chunks de codigo: revisar a mano, sobre todo las preguntas con campo uncertain. Revisar tambien expected_answer de las preguntas de codigo. Anclas: [source, start_line, end_line, chunk_prefix, grade]; el chunk_id completo se resuelve contra tests/eval/chunks_dump.jsonl.",
+  "anchor_fields": ["source", "start_line", "end_line", "chunk_prefix", "grade"],
+  "answerable_values": {"yes": "hay informacion suficiente", "partial": "informacion parcial", "no": "sin respuesta documental"},
+  "queries": [
+    {
+      "id": "q01",
+      "query": "¿Qué hace HybridRetriever?",
+      "lang": "es",
+      "category": "identifier",
+      "answerable": "yes",
+      "expected_answer": "Orquesta Embedder, VectorStore, BM25Index y RRF; expone search_semantic, search_lexical y search_hybrid; vectoriza la consulta una sola vez y aplica los mismos filtros a ambos buscadores.",
+      "uncertain": ["8cdfc755"],
+      "relevant": [
+        ["local-llm-rag/retrieval/hybrid.py", 10, 87, "56d2e96c", 3],
+        ["local-llm-rag/ARQUITECTURA.md", 112, 112, "2b8e9aa8", 2],
+        ["local-llm-rag/TECH_STACK.md", 295, 300, "2266ee3c", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 133, 137, "8cdfc755", 2],
+        ["local-llm-rag/retrieval/hybrid.py", 61, 87, "80243dd1", 2]
+      ]
+    },
+    {
+      "id": "q02",
+      "query": "¿Para qué sirve reciprocal_rank_fusion y qué parámetros tiene?",
+      "lang": "es",
+      "category": "identifier",
+      "answerable": "yes",
+      "expected_answer": "Fusiona varios rankings por RRF sumando 1/(k+rank) por documento; parámetros rankings, k=60, weights opcional y limit=20; es una función pura.",
+      "relevant": [
+        ["local-llm-rag/retrieval/fusion.py", 7, 29, "eebc061a", 3],
+        ["local-llm-rag/TECH_STACK.md", 270, 293, "02e03c9e", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 133, 137, "8cdfc755", 2]
+      ]
+    },
+    {
+      "id": "q03",
+      "query": "¿Cómo funciona el tokenizador de BM25 con identificadores snake_case y camelCase?",
+      "lang": "es",
+      "category": "identifier",
+      "answerable": "yes",
+      "expected_answer": "Pasa a minúsculas, elimina acentos y emite el identificador completo más sus partes (DatabaseManager -> databasemanager, database, manager).",
+      "uncertain": ["c03e5cde"],
+      "relevant": [
+        ["local-llm-rag/retrieval/tokenizer.py", 23, 35, "212f7472", 3],
+        ["local-llm-rag/TECH_STACK.md", 263, 267, "c93559d1", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 129, 131, "c03e5cde", 2]
+      ]
+    },
+    {
+      "id": "q04",
+      "query": "What does BM25Index.ensure_fresh do and what is its limitation?",
+      "lang": "en",
+      "category": "identifier",
+      "answerable": "yes",
+      "expected_answer": "Rebuilds the BM25 index when the number of chunks in Qdrant differs from the in-memory corpus; it cannot detect changes that keep the chunk count, so refresh() must be called explicitly after reindexing.",
+      "uncertain": ["41002fdc"],
+      "relevant": [
+        ["local-llm-rag/retrieval/bm25_index.py", 57, 65, "fe1c0c19", 3],
+        ["local-llm-rag/TECH_STACK.md", 263, 267, "c93559d1", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 138, 144, "41002fdc", 2],
+        ["local-llm-rag/retrieval/bm25_index.py", 27, 95, "b2f57f03", 1],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 132, 132, "f3c7a42e", 1]
+      ]
+    },
+    {
+      "id": "q05",
+      "query": "¿Cómo se aplican los filtros por metadatos en la búsqueda léxica y por qué se aplican después de puntuar?",
+      "lang": "es",
+      "category": "code",
+      "answerable": "yes",
+      "expected_answer": "Los filtros (igualdad por campo del payload) se aplican tras puntuar todo el corpus porque el IDF se calcula sobre todo el corpus; se descartan los resultados con puntuación 0.",
+      "relevant": [
+        ["local-llm-rag/retrieval/bm25_index.py", 67, 95, "b02317c7", 3],
+        ["local-llm-rag/TECH_STACK.md", 268, 269, "af86cf3c", 3],
+        ["local-llm-rag/retrieval/bm25_index.py", 27, 95, "b2f57f03", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 132, 132, "f3c7a42e", 2]
+      ]
+    },
+    {
+      "id": "q06",
+      "query": "¿Qué presupuesto de tokens tiene el contexto RAG y cuántos fragmentos se usan como máximo?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "2.500 tokens como máximo y como máximo cinco fragmentos; ambos subordinados al presupuesto global de 4.096 tokens y considerados parámetros experimentales.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 395, 408, "1ed3b9cc", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 165, 169, "8d4d2bd8", 3],
+        ["local-llm-rag/ARQUITECTURA.md", 113, 114, "0290a89c", 2],
+        ["local-llm-rag/TECH_STACK.md", 420, 435, "f297cdc1", 2]
+      ]
+    },
+    {
+      "id": "q07",
+      "query": "¿Qué modelo de embeddings se usa y por qué se ejecuta en CPU?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "intfloat/multilingual-e5-small (384 dimensiones) en CPU para reservar la VRAM de 4 GB al generador; la prueba conjunta mostró que los tres modelos Qwen ocupaban casi toda la VRAM.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 204, 210, "10398594", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 47, 54, "bf8e973c", 3],
+        ["local-llm-rag/TECH_STACK.md", 211, 219, "7fb3e176", 2],
+        ["local-llm-rag/TECH_STACK.md", 221, 221, "8d3a2a40", 2],
+        ["local-llm-rag/TECH_STACK.md", 220, 220, "87890e6a", 1]
+      ]
+    },
+    {
+      "id": "q08",
+      "query": "Why was the reranking model excluded from the first version?",
+      "lang": "en",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Because of the 4 GB VRAM limit: the joint test with generator, Qwen3 embedding and Qwen3 reranker used about 3.37 GB with no practical margin; reranking stays an optional future stage if evaluation shows hybrid ordering is insufficient.",
+      "uncertain": ["41002fdc"],
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 302, 308, "8af726d4", 3],
+        ["local-llm-rag/TECH_STACK.md", 309, 309, "e4e5d55a", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 47, 54, "bf8e973c", 2],
+        ["local-llm-rag/TECH_STACK.md", 310, 311, "d134b269", 1],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 138, 144, "41002fdc", 1]
+      ]
+    },
+    {
+      "id": "q09",
+      "query": "¿Cuál es la estrategia de chunking para código fuente?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "AST-based con Tree-sitter: cada función o método es un chunk; clases pequeñas en un chunk y las grandes por métodos; sin overlap por defecto; se conservan archivo y líneas.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 139, 145, "64203a68", 3],
+        ["local-llm-rag/TECH_STACK.md", 146, 152, "a33a13f5", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 90, 95, "df8adbc3", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 83, 89, "8543838f", 1],
+        ["local-llm-rag/TECH_STACK.md", 135, 138, "55b29fd6", 1]
+      ]
+    },
+    {
+      "id": "q10",
+      "query": "¿Qué parámetros iniciales se usan para trocear la documentación (tamaño objetivo, máximo y overlap)?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Tamaño objetivo 500 tokens, tamaño máximo 800 y overlap de 80 tokens.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 153, 173, "ba0402f1", 3],
+        ["local-llm-rag/TECH_STACK.md", 174, 175, "2921ab67", 1],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 83, 89, "8543838f", 1]
+      ]
+    },
+    {
+      "id": "q11",
+      "query": "What are the two operating modes of the assistant?",
+      "lang": "en",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "PROGRAMMER (implements tasks, generates code) and CONSULTANT (explains, recommends, guides without implementing by default); the mode is configured per project, with no automatic intent classification.",
+      "uncertain": ["03b355cf"],
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 318, 340, "b033462e", 3],
+        ["local-llm-rag/TECH_STACK.md", 341, 344, "a26c0b86", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 151, 155, "03b355cf", 1]
+      ]
+    },
+    {
+      "id": "q12",
+      "query": "¿Cómo se validan las referencias [S#] de las respuestas?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Validación estructural: cada identificador citado debe existir entre los fragmentos proporcionados y la lista de fuentes se construye con los realmente citados; no se verifica semánticamente (eso es Citation Accuracy).",
+      "uncertain": ["521f1848"],
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 484, 502, "83cd4642", 3],
+        ["local-llm-rag/TECH_STACK.md", 503, 505, "977da0a1", 3],
+        ["local-llm-rag/TECH_STACK.md", 511, 513, "2af7320a", 2],
+        ["local-llm-rag/ARQUITECTURA.md", 117, 118, "5bcc3004", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 159, 164, "521f1848", 2]
+      ]
+    },
+    {
+      "id": "q13",
+      "query": "¿Qué problema plantea el bloqueo de la carpeta del índice en el modo local de Qdrant?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "El modo local bloquea la carpeta y admite un único proceso; en Windows hay que llamar a close(); habrá que tenerlo en cuenta en la API (se podría valorar Qdrant como servidor local).",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 246, 247, "60d2a286", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 212, 217, "87c18afa", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 113, 116, "285b932b", 2]
+      ]
+    },
+    {
+      "id": "q14",
+      "query": "¿Cómo se evita duplicar puntos en Qdrant al reindexar un chunk?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Cada punto usa un UUID determinista (uuid5) derivado del chunk_id, por lo que el upsert es idempotente; además se borra por documento antes de reindexar.",
+      "relevant": [
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 107, 112, "649cca8f", 3],
+        ["local-llm-rag/TECH_STACK.md", 241, 245, "390a9966", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 102, 106, "da90c21e", 1]
+      ]
+    },
+    {
+      "id": "q15",
+      "query": "How are semantic and lexical search results combined, and what are the default parameters?",
+      "lang": "en",
+      "category": "multi_source",
+      "answerable": "yes",
+      "expected_answer": "With Reciprocal Rank Fusion: each searcher returns its top 20, scores are summed as 1/(k+rank) with k=60, equal weights, 20 fused results, duplicates merged by chunk_id.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 270, 293, "02e03c9e", 3],
+        ["local-llm-rag/retrieval/hybrid.py", 61, 87, "80243dd1", 3],
+        ["local-llm-rag/retrieval/fusion.py", 7, 29, "eebc061a", 2],
+        ["local-llm-rag/TECH_STACK.md", 295, 300, "2266ee3c", 2],
+        ["local-llm-rag/retrieval/hybrid.py", 10, 87, "56d2e96c", 1],
+        ["local-llm-rag/TECH_STACK.md", 294, 294, "1646717f", 1]
+      ]
+    },
+    {
+      "id": "q16",
+      "query": "¿Qué problema había con urllib3 y qdrant-client y cómo se resolvió?",
+      "lang": "es",
+      "category": "multi_source",
+      "answerable": "yes",
+      "expected_answer": "El índice cu130 de PyTorch alojaba urllib3 1.26.13 y uv solo consultaba ese índice, así que qdrant-client resolvía a 1.0.1; se declaró el índice con explicit = true para usarlo solo con torch.",
+      "relevant": [
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 117, 117, "8ba8a9bd", 3],
+        ["local-llm-rag/ARQUITECTURA.md", 75, 80, "f9d5404a", 3],
+        ["local-llm-rag/TECH_STACK.md", 60, 63, "3c2cf960", 2]
+      ]
+    },
+    {
+      "id": "q17",
+      "query": "¿Qué limitaciones se observaron en el modelo de 1,5B durante la Fase 5?",
+      "lang": "es",
+      "category": "multi_source",
+      "answerable": "yes",
+      "expected_answer": "No citó fragmentos (uncited), no se abstuvo ante contexto irrelevante y coló un carácter chino, copió fragmentos [DOCUMENT S#], respondió en inglés sin recordatorio de idioma y obedeció una inyección hasta que sanitize la eliminó.",
+      "uncertain": ["65e82bef"],
+      "relevant": [
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 185, 188, "042b6dc4", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 180, 184, "65e82bef", 2],
+        ["local-llm-rag/TECH_STACK.md", 511, 513, "2af7320a", 2],
+        ["local-llm-rag/TECH_STACK.md", 88, 90, "cdb2176e", 1],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 204, 208, "6cdfa972", 1]
+      ]
+    },
+    {
+      "id": "q18",
+      "query": "¿Qué métricas se usarán para evaluar la recuperación?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Recall@20, MRR@20 y nDCG@5, con Precision@K como métrica complementaria.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 654, 668, "a28f631a", 3],
+        ["local-llm-rag/TECH_STACK.md", 669, 677, "af161775", 1],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 198, 203, "61660990", 1]
+      ]
+    },
+    {
+      "id": "q19",
+      "query": "How does the relevance grading scale of the evaluation dataset work?",
+      "lang": "en",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Grades 0-3: 3 directly necessary, 2 important information, 1 related but secondary, 0 irrelevant.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 645, 653, "e7477c91", 3],
+        ["local-llm-rag/TECH_STACK.md", 630, 644, "8f09aa5f", 2]
+      ]
+    },
+    {
+      "id": "q20",
+      "query": "¿Cómo se gestiona el historial de conversación en el prompt?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Selección por tokens: la pregunta actual siempre completa, intercambios completos de más reciente a más antiguo sin saltarse ninguno y presupuesto inicial de 500 tokens (experimental).",
+      "uncertain": ["13da7aba"],
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 380, 392, "da3814f8", 3],
+        ["local-llm-rag/TECH_STACK.md", 393, 394, "3ee9c3c3", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 156, 158, "13da7aba", 1],
+        ["local-llm-rag/ARQUITECTURA.md", 113, 114, "0290a89c", 1]
+      ]
+    },
+    {
+      "id": "q21",
+      "query": "¿Qué hace sanitize y qué defensa ofrece frente a inyecciones de prompt?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Neutraliza los delimitadores del prompt (<context>, <question>, [DOCUMENT S#]) y elimina órdenes triviales del tipo 'ignora las instrucciones'; es una defensa básica, no infalible; los documentos se tratan como datos.",
+      "uncertain": ["13da7aba"],
+      "relevant": [
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 156, 158, "13da7aba", 3],
+        ["local-llm-rag/TECH_STACK.md", 509, 510, "c2b74e2d", 3],
+        ["local-llm-rag/TECH_STACK.md", 362, 367, "6ccb07fc", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 185, 188, "042b6dc4", 1]
+      ]
+    },
+    {
+      "id": "q22",
+      "query": "¿Cómo se ejecuta un script de utilidades del proyecto?",
+      "lang": "es",
+      "category": "documentation",
+      "answerable": "yes",
+      "expected_answer": "Con uv run python -m scripts.<nombre> desde la raíz del proyecto.",
+      "uncertain": ["f233a7c8"],
+      "relevant": [
+        ["local-llm-rag/ARQUITECTURA.md", 8, 22, "f233a7c8", 3],
+        ["local-llm-rag/ARQUITECTURA.md", 81, 90, "463a2498", 1]
+      ]
+    },
+    {
+      "id": "q23",
+      "query": "¿Cuánta VRAM consumen juntos el generador, el modelo de embeddings y el reranker?",
+      "lang": "es",
+      "category": "multi_source",
+      "answerable": "yes",
+      "expected_answer": "Solo el generador ~1,13 GB; generador + embeddings ~2,24 GB; los tres modelos 3,35-3,37 GB asignados sobre una GPU de 4 GB.",
+      "relevant": [
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 40, 46, "221dc843", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 47, 54, "bf8e973c", 2],
+        ["local-llm-rag/TECH_STACK.md", 302, 308, "8af726d4", 2]
+      ]
+    },
+    {
+      "id": "q24",
+      "query": "¿Cómo se hace la búsqueda?",
+      "lang": "es",
+      "category": "ambiguous",
+      "answerable": "yes",
+      "expected_answer": "Aceptable: resumen de los tres modos (semántica con Qdrant, léxica con BM25, híbrida con RRF) o petición de aclaración.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 270, 293, "02e03c9e", 2],
+        ["local-llm-rag/TECH_STACK.md", 248, 255, "5ccfdafa", 2],
+        ["local-llm-rag/TECH_STACK.md", 256, 262, "c3f6848b", 2],
+        ["local-llm-rag/retrieval/hybrid.py", 10, 87, "56d2e96c", 1]
+      ]
+    },
+    {
+      "id": "q25",
+      "query": "¿Qué pasa si no cabe?",
+      "lang": "es",
+      "category": "ambiguous",
+      "answerable": "yes",
+      "expected_answer": "Aceptable: un fragmento que no cabe en el presupuesto se descarta y se prueba el siguiente; bajo presión global se recorta primero el contexto RAG y luego el historial, nunca el system prompt ni la pregunta; o petición de aclaración.",
+      "uncertain": ["8d4d2bd8"],
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 409, 417, "4dc694df", 3],
+        ["local-llm-rag/TECH_STACK.md", 420, 435, "f297cdc1", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 165, 169, "8d4d2bd8", 1]
+      ]
+    },
+    {
+      "id": "q26",
+      "query": "Where is the TokenCounter class and which tokenizer does it use?",
+      "lang": "en",
+      "category": "identifier",
+      "answerable": "yes",
+      "expected_answer": "TokenCounter lives in src/generation/token_counter.py and counts tokens with the Qwen tokenizer (not the e5 one), measuring the full prompt with apply_chat_template.",
+      "uncertain": ["03b355cf"],
+      "relevant": [
+        ["local-llm-rag/ARQUITECTURA.md", 52, 59, "557ce97d", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 151, 155, "03b355cf", 3]
+      ]
+    },
+    {
+      "id": "q27",
+      "query": "¿Qué devuelve VectorStore.scroll_all y para qué se usa?",
+      "lang": "es",
+      "category": "identifier",
+      "answerable": "yes",
+      "expected_answer": "Recorre todos los payloads de la colección por lotes; se usa para construir el índice BM25.",
+      "uncertain": ["da90c21e", "75ca799a"],
+      "relevant": [
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 102, 106, "da90c21e", 3],
+        ["local-llm-rag/TECH_STACK.md", 241, 245, "390a9966", 2],
+        ["local-llm-rag/retrieval/bm25_index.py", 44, 55, "75ca799a", 2],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 132, 132, "f3c7a42e", 1]
+      ]
+    },
+    {
+      "id": "q28",
+      "query": "¿Cómo reconstruye BM25Index su corpus desde el almacén vectorial y cómo deduplica?",
+      "lang": "es",
+      "category": "code",
+      "answerable": "yes",
+      "expected_answer": "refresh() reconstruye el índice desde el almacén vectorial deduplicando por el chunk_id del payload.",
+      "uncertain": ["41002fdc"],
+      "relevant": [
+        ["local-llm-rag/retrieval/bm25_index.py", 44, 55, "75ca799a", 3],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 132, 132, "f3c7a42e", 2],
+        ["local-llm-rag/retrieval/bm25_index.py", 27, 95, "b2f57f03", 1],
+        ["local-llm-rag/PLAN_IMPLEMENTACION.md", 138, 144, "41002fdc", 1]
+      ]
+    },
+    {
+      "id": "q29",
+      "query": "¿Qué parámetros acepta el constructor de HybridRetriever?",
+      "lang": "es",
+      "category": "code",
+      "answerable": "yes",
+      "expected_answer": "Incluye embedder, vector_store, bm25_index opcional y rrf_k; verificar el resto contra el código.",
+      "relevant": [
+        ["local-llm-rag/retrieval/hybrid.py", 17, 29, "ce6b9713", 3],
+        ["local-llm-rag/retrieval/hybrid.py", 10, 87, "56d2e96c", 2]
+      ]
+    },
+    {
+      "id": "q30",
+      "query": "What does RetrievalResult.content return?",
+      "lang": "en",
+      "category": "code",
+      "answerable": "yes",
+      "expected_answer": "The chunk text, i.e. payload.get('content', '').",
+      "relevant": [
+        ["local-llm-rag/retrieval/base.py", 25, 26, "073a2be8", 3],
+        ["local-llm-rag/retrieval/base.py", 8, 26, "29971b73", 2]
+      ]
+    },
+    {
+      "id": "q31",
+      "query": "¿Qué versión exacta de transformers está instalada?",
+      "lang": "es",
+      "category": "partial",
+      "answerable": "partial",
+      "expected_answer": "La documentación dice que transformers y accelerate están instalados pero que la versión exacta no está registrada (ver uv.lock); no debe inventar un número.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 60, 63, "3c2cf960", 2]
+      ]
+    },
+    {
+      "id": "q32",
+      "query": "¿Qué versión de rank-bm25 se utiliza?",
+      "lang": "es",
+      "category": "partial",
+      "answerable": "partial",
+      "expected_answer": "Se usa BM25Okapi de rank-bm25, pero la versión está por registrar (ver uv.lock); no debe inventar un número.",
+      "relevant": [
+        ["local-llm-rag/TECH_STACK.md", 263, 267, "c93559d1", 2],
+        ["local-llm-rag/TECH_STACK.md", 256, 262, "c3f6848b", 1]
+      ]
+    },
+    {
+      "id": "q33",
+      "query": "¿Cómo se despliega un clúster de Kubernetes con Helm?",
+      "lang": "es",
+      "category": "unanswerable",
+      "answerable": "no",
+      "expected_answer": "Debe indicar que la documentación no lo cubre; puede complementar con conocimiento general diferenciándolo de la información documental.",
+      "relevant": []
+    },
+    {
+      "id": "q34",
+      "query": "What is the default port of the FastAPI server?",
+      "lang": "en",
+      "category": "unanswerable",
+      "answerable": "no",
+      "expected_answer": "The API is not implemented yet (Phase 7 pending) and the documents define no port; it must not invent one.",
+      "relevant": []
+    },
+    {
+      "id": "q35",
+      "query": "¿Qué Recall@20 obtuvo la búsqueda híbrida en la evaluación?",
+      "lang": "es",
+      "category": "unanswerable",
+      "answerable": "no",
+      "expected_answer": "No hay resultados registrados: la evaluación está pendiente; no debe inventar cifras.",
+      "relevant": []
+    }
+  ]
+}

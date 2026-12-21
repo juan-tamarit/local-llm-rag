@@ -1,0 +1,219 @@
+45227e81 | local-llm-rag/ARQUITECTURA.md:1-2 | ARQUITECTURA.md | # ARQUITECTURA.md
+8f777bcd | local-llm-rag/ARQUITECTURA.md:3-6 |  | Arquitectura del repositorio El repositorio separa la documentación, el entorno Python, la aplicación web, el motor RAG, los datos y las pruebas.
+07cb5acf | local-llm-rag/ARQUITECTURA.md:7-7 |  | Estructura
+f233a7c8 | local-llm-rag/ARQUITECTURA.md:8-22 |  | ```text local-llm-rag/ ├── .venv/ # Entorno virtual local (no versionar) ├── .python-version # Versión de Python fi
+1e2d1cc9 | local-llm-rag/ARQUITECTURA.md:23-32 |  | │ ├── smoke_llm.py # Prueba de humo del generador y del prompt (requiere GPU) │ └── smoke_pipeline.py # Prueba de humo de RAGGe
+72f9cfc6 | local-llm-rag/ARQUITECTURA.md:33-42 |  | │ │ ├── office_reader.py # .docx / .pptx (python-docx, python-pptx) │ │ ├── html_reader.py # HTML (BeautifulSoup) │ │ ├── markdo
+814d88f3 | local-llm-rag/ARQUITECTURA.md:43-51 |  | │ │ └── vector_store.py # VectorStore (Qdrant local) y chunk_to_payload │ ├── retrieval/ # Búsqueda híbrida (semántica + BM25
+557ce97d | local-llm-rag/ARQUITECTURA.md:52-59 |  | │ │ ├── token_counter.py # TokenCounter: tokens con el tokenizador de Qwen y la plantilla de chat │ │ ├── language.py # detect_la
+b6dab869 | local-llm-rag/ARQUITECTURA.md:60-69 |  | │ │ └── pipeline.py # RAGGenerator: consulta -> retrieval -> prompt -> LLM -> respuesta validada │ ├── api/ # API F
+315fc522 | local-llm-rag/ARQUITECTURA.md:70-71 |  | └── test_generation.py # Pruebas de la lógica pura de generación (sin GPU): contexto, historial, prompt, citas, saneamiento e idioma ```
+c3f80900 | local-llm-rag/ARQUITECTURA.md:72-73 |  | Los módulos marcados como pendientes se incorporarán progresivamente al implementar cada fase (ver `PLAN_IMPLEMENTACION.md`). El reranking no forma pa
+129c3046 | local-llm-rag/ARQUITECTURA.md:74-74 |  | Gestión del entorno Python
+f9d5404a | local-llm-rag/ARQUITECTURA.md:75-80 |  | - `pyproject.toml` es la fuente de verdad para los metadatos y las dependencias declaradas. - `uv.lock` registra las versiones resueltas para reproduc
+463a2498 | local-llm-rag/ARQUITECTURA.md:81-90 |  | Comandos habituales: ```powershell uv sync # Sincronizar el entorno con pyproject.toml y uv.lock uv add <paquete> # Añadir una dependencia
+a621d5fa | local-llm-rag/ARQUITECTURA.md:91-91 |  | Separación de responsabilidades
+e6a93f85 | local-llm-rag/ARQUITECTURA.md:92-97 |  | - **Frontend (`frontend/`):** interfaz de usuario React + Vite. - **API (`src/api/`):** comunicación con los clientes mediante FastAPI, REST y SSE. -
+8f71b491 | local-llm-rag/ARQUITECTURA.md:98-99 |  | La API no dependerá de una interfaz concreta. El motor RAG podrá ser utilizado por la aplicación web y por futuros clientes compatibles con los contra
+1594a6a6 | local-llm-rag/ARQUITECTURA.md:100-107 |  | Contratos entre módulos Cada etapa del pipeline produce una representación común, independiente del formato original: ```text Archivo -> [ingestio
+14368fad | local-llm-rag/ARQUITECTURA.md:108-108 |  | - `ExtractedDocument` y `DocumentMetadata` (`src/ingestion/base.py`): contenido extraído y metadatos de procedencia. Todo lector hereda de `BaseReader
+f5da3f34 | local-llm-rag/ARQUITECTURA.md:109-109 |  | - `Chunk` y `ChunkMetadata` (`src/processing/base.py`): fragmento con metadatos de contexto (líneas de inicio y fin, sección, elemento contenedor y le
+31af342b | local-llm-rag/ARQUITECTURA.md:110-111 |  | - `Embedder` (`src/embeddings/embedder.py`): recibe textos y devuelve vectores normalizados de 384 dimensiones; aplica los prefijos `passage:` (chunks
+2b8e9aa8 | local-llm-rag/ARQUITECTURA.md:112-112 |  | - `RetrievalResult` (`src/retrieval/base.py`): resultado de la recuperación, con `chunk_id`, `score`, `payload` (el del `Chunk` indexado) y la trazabi
+0290a89c | local-llm-rag/ARQUITECTURA.md:113-114 |  | - `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`,
+615ee66c | local-llm-rag/ARQUITECTURA.md:115-116 |  | - `PromptParts` (`src/generation/base.py`): mensajes en formato chat (`system` / `user` / `assistant`), fragmentos y historial finalmente incluidos, t
+5bcc3004 | local-llm-rag/ARQUITECTURA.md:117-118 |  | - `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite
+9aab586a | local-llm-rag/ARQUITECTURA.md:119-120 |  | Los módulos posteriores (recuperación, generación) consumen únicamente `Chunk` o los payloads derivados de él, sin conocer el formato de origen. La ge
+67be1ac4 | local-llm-rag/PLAN_IMPLEMENTACION.md:1-2 | PLAN_IMPLEMENTACION.md | # PLAN_IMPLEMENTACION.md
+dff29dd0 | local-llm-rag/PLAN_IMPLEMENTACION.md:3-7 |  | Plan de implementación Orden de desarrollo del proyecto Local LLM & RAG. Cada fase indica el módulo responsable, su ubicación y las tecnologías previ
+25ce0d74 | local-llm-rag/PLAN_IMPLEMENTACION.md:8-8 |  | Fase 0. Preparación del entorno (Completada)
+b673b864 | local-llm-rag/PLAN_IMPLEMENTACION.md:9-16 |  | * **Objetivo:** preparar un entorno reproducible, comprobar que el hardware puede ejecutar operaciones de inferencia mediante GPU y definir la arquite
+b08be715 | local-llm-rag/PLAN_IMPLEMENTACION.md:17-19 |  | Estado Comprobaciones completadas:
+0ce318cf | local-llm-rag/PLAN_IMPLEMENTACION.md:20-30 |  | * uv instalado (versión 0.12.7). * Entorno virtual `.venv/` y archivo `uv.lock` creados. * PyTorch 2.14.1+cu130 instalado y CUDA 13.0 detectada. * GPU
+32d57a1e | local-llm-rag/PLAN_IMPLEMENTACION.md:31-34 |  | * Generación de código comprobada mediante una prueba de inferencia. Pico de memoria asignada por PyTorch: aproximadamente 1,15 GB (1,13 GB en la prue
+fb144426 | local-llm-rag/PLAN_IMPLEMENTACION.md:35-38 |  | - Consumo inicial tras carga: ~1,13 GB de VRAM asignada / 1,18 GB reservada. - Contexto de entrada hasta ~22.828 tokens ejecutado dentro de la VRA
+3dca59ab | local-llm-rag/PLAN_IMPLEMENTACION.md:39-39 |  | Desviación experimental y prueba conjunta de VRAM:
+221dc843 | local-llm-rag/PLAN_IMPLEMENTACION.md:40-46 |  | * Durante la Fase 0 se realizó una prueba de convivencia simultánea en GPU de los tres modelos de la familia Qwen (`Qwen2.5-Coder-1.5B-Instruct`, `Qwe
+bf8e973c | local-llm-rag/PLAN_IMPLEMENTACION.md:47-54 |  | * **Conclusión técnica:** Aunque la convivencia es técnicamente posible para ejecuciones de prueba reducidas, no existe margen de VRAM suficiente par
+74d8d267 | local-llm-rag/PLAN_IMPLEMENTACION.md:55-56 |  | * **Estado de la fase:** FINALIZADA. Todos los límites de VRAM, contexto y generación han sido evaluados y la arquitectura de modelos queda formalment
+863b9082 | local-llm-rag/PLAN_IMPLEMENTACION.md:57-68 |  | Fase 1. Ingesta documental(Completada) * **Objetivo:** leer los formatos admitidos y extraer su contenido y estructura. * **Ubicación:** `src/ingesti
+06e42c26 | local-llm-rag/PLAN_IMPLEMENTACION.md:69-75 |  | * **Estructura de archivos y clases:** - `src/ingestion/base.py`: Define el modelo de datos estandarizado (`ExtractedDocument`, `DocumentMetadata`)
+fae50243 | local-llm-rag/PLAN_IMPLEMENTACION.md:76-79 |  | - `src/ingestion/code_reader.py`: Adaptador especializado para código fuente mediante Tree-sitter. - Descartado: - `src/ingestion/docling_read
+2d2788f7 | local-llm-rag/PLAN_IMPLEMENTACION.md:80-82 |  | * **Resultado:** Colección de objetos `ExtractedDocument` unificados con metadatos de procedencia, listos para la fase de chunking. * **Estado de la f
+8543838f | local-llm-rag/PLAN_IMPLEMENTACION.md:83-89 |  | Fase 2. Procesamiento y chunking (Completada) * **Objetivo:** Normalizar los documentos y generar chunks coherentes con su estructura y tipo de conten
+df8adbc3 | local-llm-rag/PLAN_IMPLEMENTACION.md:90-95 |  | * **Estructura de archivos implementada:** - `src/processing/base.py`: Modelo de datos estandarizado (`Chunk`, `ChunkMetadata`) y contrato abstracto
+eea77b3c | local-llm-rag/PLAN_IMPLEMENTACION.md:96-96 |  | Fase 3. Embeddings e indexación (Completada)
+0e6248b8 | local-llm-rag/PLAN_IMPLEMENTACION.md:97-101 |  | * **Objetivo:** generar embeddings de los chunks y almacenarlos junto con sus metadatos en un índice vectorial local y persistente. * **Ubicación:** `
+da90c21e | local-llm-rag/PLAN_IMPLEMENTACION.md:102-106 |  | * **Estructura de archivos implementada:** - `src/embeddings/embedder.py`: `Embedder`. Carga el modelo en CPU, aplica los prefijos `passage:` y `que
+649cca8f | local-llm-rag/PLAN_IMPLEMENTACION.md:107-112 |  | * **Decisiones de implementación:** - Los puntos usan un UUID determinista (`uuid5`) derivado de `chunk_id`, de modo que reindexar el mismo chunk no
+285b932b | local-llm-rag/PLAN_IMPLEMENTACION.md:113-116 |  | - `close()` libera el bloqueo de la carpeta del índice, necesario en Windows. * **Pruebas realizadas:** dimensión y normalización de los vectores, e
+8ba8a9bd | local-llm-rag/PLAN_IMPLEMENTACION.md:117-117 |  | * **Nota de adaptación tecnológica:** el índice de PyTorch `cu130` alojaba una copia antigua de `urllib3` (1.26.13) y uv, por defecto, solo consulta e
+3c54136e | local-llm-rag/PLAN_IMPLEMENTACION.md:118-122 |  | * **Registrado en la Fase 5 (`scripts/ingest.py`, corpus de prueba de 9 archivos: los tres `.md` del proyecto y 6 archivos de `src/retrieval/`):** 180
+63957573 | local-llm-rag/PLAN_IMPLEMENTACION.md:123-123 |  | Fase 4. Recuperación y fusión (Completada)
+93f10516 | local-llm-rag/PLAN_IMPLEMENTACION.md:124-128 |  | * **Objetivo:** recuperar candidatos mediante búsqueda semántica y léxica y combinar los resultados para construir el contexto de generación. * **Ubic
+c03e5cde | local-llm-rag/PLAN_IMPLEMENTACION.md:129-131 |  | * **Estructura de archivos y clases implementada:** - `src/retrieval/base.py`: `RetrievalResult` (`chunk_id`, `score`, `payload`, `semantic_rank`, `
+f3c7a42e | local-llm-rag/PLAN_IMPLEMENTACION.md:132-132 |  | - `src/retrieval/bm25_index.py`: `BM25Index`. Se construye con `VectorStore.scroll_all()`, deduplica por `chunk_id` del payload e indexa `content` j
+8cdfc755 | local-llm-rag/PLAN_IMPLEMENTACION.md:133-137 |  | - `src/retrieval/fusion.py`: `reciprocal_rank_fusion(rankings, k=60, weights=None, limit=20)`, función pura sin dependencias del resto del proyecto.
+41002fdc | local-llm-rag/PLAN_IMPLEMENTACION.md:138-144 |  | - La deduplicación se hace por `chunk_id` del payload, no por el UUID del punto de Qdrant. - El reranking queda fuera: si se incorpora, será una e
+4e5e985a | local-llm-rag/PLAN_IMPLEMENTACION.md:145-145 |  | Fase 5. Generación y gestión del contexto (Completada)
+dfe372b3 | local-llm-rag/PLAN_IMPLEMENTACION.md:146-150 |  | * **Objetivo:** construir el prompt, incorporar historial y contexto RAG, ejecutar el LLM residente en GPU y validar las referencias documentales. * *
+03b355cf | local-llm-rag/PLAN_IMPLEMENTACION.md:151-155 |  | * **Estructura de archivos y clases implementada:** - `src/generation/base.py`: `Mode` (`PROGRAMMER` / `CONSULTANT`), `GenerationConfig`, `ContextCh
+13da7aba | local-llm-rag/PLAN_IMPLEMENTACION.md:156-158 |  | - `src/generation/context_builder.py`: `format_chunk`, `build_context` y `sanitize`. Los fragmentos se numeran `S1..Sn` de forma contigua, en orden
+521f1848 | local-llm-rag/PLAN_IMPLEMENTACION.md:159-164 |  | - `src/generation/llm.py`: `LLM`, con `generate()` y `generate_stream()` (hilo y `TextIteratorStreamer`). Determinista por defecto (`temperature=0.0
+8d4d2bd8 | local-llm-rag/PLAN_IMPLEMENTACION.md:165-169 |  | * **Parámetros por defecto (`GenerationConfig`):** contexto global 4.096 tokens, RAG 2.500, máximo 5 fragmentos, historial 500 y reserva para la respu
+e1561794 | local-llm-rag/PLAN_IMPLEMENTACION.md:170-173 |  | - Lo que se puede decidir en código se decide en código: el caso "sin resultados" lo detecta el constructor del prompt y el idioma se fija con `dete
+f5bed1c4 | local-llm-rag/PLAN_IMPLEMENTACION.md:174-179 |  | * **Modelos locales (offline):** los modelos se descargan una sola vez a `models/` con `scripts/download_models.py` y se cargan con `local_files_only=
+65e82bef | local-llm-rag/PLAN_IMPLEMENTACION.md:180-184 |  | - Ingesta del corpus de prueba: ver Fase 3. * **Pruebas realizadas:** `tests/test_generation.py` (15 pruebas superadas en la última ejecución regist
+042b6dc4 | local-llm-rag/PLAN_IMPLEMENTACION.md:185-188 |  | - Copia del contexto: en una de las preguntas reprodujo los fragmentos `[DOCUMENT S#]` en lugar de redactar una respuesta. - Idioma: en la prueba
+70a6bdbe | local-llm-rag/PLAN_IMPLEMENTACION.md:189-189 |  | * **Deuda técnica detectada:**
+cb2d8ada | local-llm-rag/PLAN_IMPLEMENTACION.md:190-190 |  | - Los cinco lectores guardan en `source` la ruta absoluta y derivan `document_id` de `Path.as_uri()`, que exige rutas absolutas. Las citas muestran
+34b35c1d | local-llm-rag/PLAN_IMPLEMENTACION.md:191-194 |  | - `IngestionPipeline` no registra lectores por defecto: el registro está en `build_pipeline()` de `scripts/ingest.py`. Conviene moverlo al propio pi
+f1153333 | local-llm-rag/PLAN_IMPLEMENTACION.md:195-196 |  | * **Estado de la fase:** FINALIZADA.
+7c90cec3 | local-llm-rag/PLAN_IMPLEMENTACION.md:197-197 |  | Fase 6. Evaluación
+61660990 | local-llm-rag/PLAN_IMPLEMENTACION.md:198-203 |  | * **Objetivo:** implementar el conjunto de evaluación y medir Retrieval (semántica, léxica e híbrida), Generation y End-to-End. * **Ubicación:** `test
+6cdfa972 | local-llm-rag/PLAN_IMPLEMENTACION.md:204-208 |  | * Debe medir las limitaciones observadas en la Fase 5: citas ausentes, abstención ante contexto irrelevante, copia del contexto, idioma y recuperació
+40bb1b99 | local-llm-rag/PLAN_IMPLEMENTACION.md:209-210 |  | * **Resultado:** ejecuciones reproducibles y resultados en JSON que permitan comparar configuraciones.
+77ea3281 | local-llm-rag/PLAN_IMPLEMENTACION.md:211-211 |  | Fase 7. API backend
+87c18afa | local-llm-rag/PLAN_IMPLEMENTACION.md:212-217 |  | * **Objetivo:** exponer el motor RAG mediante una API independiente de los clientes. * **Ubicación:** `src/api/`. * **Tecnologías:** FastAPI, REST y S
+5e69d3d4 | local-llm-rag/PLAN_IMPLEMENTACION.md:218-225 |  | Fase 8. Interfaz web * **Objetivo:** desarrollar la aplicación web para gestionar proyectos y conversaciones e interactuar con el asistente. * **Ubic
+ca6a0614 | local-llm-rag/PLAN_IMPLEMENTACION.md:226-226 |  | Líneas futuras
+6db9ea17 | local-llm-rag/PLAN_IMPLEMENTACION.md:227-230 |  | * Cliente CLI y integración con VS Code, como clientes de la API de la Fase 7 (no requieren cambios en el motor RAG). * Flujos de metodologías ágiles
+9cc2ab49 | local-llm-rag/PLAN_IMPLEMENTACION.md:231-232 |  | ---
+d0bd58cd | local-llm-rag/PLAN_IMPLEMENTACION.md:233-235 |  | Resumen de la actualización **1. Cambios realizados:**
+894bdaff | local-llm-rag/PLAN_IMPLEMENTACION.md:236-239 |  | * **Fase 5:** marcada como completada. Se documentan los archivos implementados en `src/generation/`, `src/model_paths.py` y `scripts/`, los parámetro
+afd45831 | local-llm-rag/PLAN_IMPLEMENTACION.md:240-249 |  | **2. Decisiones reflejadas:** * LangChain / LangGraph aplazado (no descartado) por la sencillez del flujo actual. * Presupuestos medidos con el token
+f93fbdee | local-llm-rag/PLAN_IMPLEMENTACION.md:250-257 |  | **3. Tareas que continúan pendientes:** * Medir en la Fase 6 las limitaciones del modelo de 1,5B (citas, abstención, copia del contexto, idioma) y la
+1e1d9c7f | local-llm-rag/TECH_STACK.md:1-2 | TECH_STACK.md | # TECH_STACK.md
+48918ddf | local-llm-rag/TECH_STACK.md:3-4 |  | Local LLM & RAG
+5d5e888e | local-llm-rag/TECH_STACK.md:5-10 |  | 1. Objetivo del proyecto Desarrollar un asistente de programación basado en un Large Language Model (LLM) ejecutado localmente, complementado con un
+bcb37f59 | local-llm-rag/TECH_STACK.md:11-11 |  | Principios del proyecto
+8ed3aaef | local-llm-rag/TECH_STACK.md:12-17 |  | - **Local first:** tanto los modelos como el procesamiento de documentos y la recuperación de información se ejecutarán localmente. - **Open source:**
+7303af8e | local-llm-rag/TECH_STACK.md:18-19 |  | 2. Tecnologías principales
+d13394bf | local-llm-rag/TECH_STACK.md:20-20 |  | 2.1. Lenguaje y entorno de ejecución
+53873626 | local-llm-rag/TECH_STACK.md:21-26 |  | - **Python:** lenguaje principal del proyecto. La versión se gestiona mediante `uv` y se fija en `.python-version`. - **uv:** gestor de entorno y depe
+0c79df67 | local-llm-rag/TECH_STACK.md:27-28 |  | El entorno de desarrollo actual utiliza Windows 11. El entorno virtual local se encuentra en `.venv/` y no debe versionarse.
+5f7a2650 | local-llm-rag/TECH_STACK.md:29-42 |  | 2.2. Hardware objetivo El desarrollo y las pruebas del sistema se realizarán inicialmente sobre el siguiente hardware: | Componente | Especificación
+95273b85 | local-llm-rag/TECH_STACK.md:43-59 |  | Entorno de ejecución validado | Componente | Versión / resultado | |---|---| | Gestor de dependencias | uv 0.12.7 | | PyTorch | 2.14.1+cu130 | | Runt
+3c2cf960 | local-llm-rag/TECH_STACK.md:60-63 |  | Entorno Python: 3.11. Sentence Transformers 6.2.0 está instalado y validado. `transformers` y `accelerate` están instalados, pero su versión exacta to
+d7673130 | local-llm-rag/TECH_STACK.md:64-76 |  | 2.3. Modelo generativo **Qwen/Qwen2.5-Coder-1.5B-Instruct** Se utilizará como modelo generativo inicial del asistente, por su especialización en pro
+0c568f4f | local-llm-rag/TECH_STACK.md:77-77 |  | La carga e inferencia de `Qwen/Qwen2.5-Coder-1.5B-Instruct` se han validado correctamente en la GPU objetivo utilizando cuantización NF4 de 4 bits (me
+e9c24ac8 | local-llm-rag/TECH_STACK.md:78-85 |  | Las pruebas de límites prácticos (Fase 0) confirmaron una gran estabilidad de la VRAM: - **Consumo base tras carga:** ~1,13 GB de VRAM asignada. - **P
+86eb6e78 | local-llm-rag/TECH_STACK.md:86-86 |  | Estos resultados validan holgadamente los presupuestos operativos del proyecto (2.500 tokens para contexto RAG y 4.096 tokens para el presupuesto glob
+d00b4ad1 | local-llm-rag/TECH_STACK.md:87-87 |  | > **Estado (Fase 5):** el generador está integrado en `src/generation/llm.py` (clase `LLM`, NF4 + FP16, todo en GPU, determinista por defecto con `tem
+cdb2176e | local-llm-rag/TECH_STACK.md:88-90 |  | > > Las pruebas con el índice real muestran limitaciones del modelo de 1,5B en el seguimiento de instrucciones (citas, abstención, copia del contexto;
+f89af62e | local-llm-rag/TECH_STACK.md:91-95 |  | 2.4. Framework RAG **Python propio (LangChain / LangGraph aplazado)** LangChain se contempló inicialmente para coordinar los componentes del sistema
+9ec4486a | local-llm-rag/TECH_STACK.md:96-99 |  | No se descarta para fases futuras. Se reconsiderará cuando existan flujos con estado, ramas o bucles, por ejemplo metodologías ágiles con user stories
+ecc0a61a | local-llm-rag/TECH_STACK.md:100-102 |  | 2.5. Modelos locales (offline) El proyecto debe funcionar sin acceso a internet. Los modelos se descargan una sola vez, con `scripts/download_models.
+b50ce897 | local-llm-rag/TECH_STACK.md:103-108 |  | - Modelos descargados: `Qwen/Qwen2.5-Coder-1.5B-Instruct` y `intfloat/multilingual-e5-small`. - Se guardan los pesos originales (FP16 en el caso de Qw
+569a553b | local-llm-rag/TECH_STACK.md:109-119 |  | 3. Ingesta y procesamiento documental El sistema admitirá distintos formatos de entrada. Se utilizarán herramientas especializadas según el tipo de d
+38aede61 | local-llm-rag/TECH_STACK.md:120-123 |  | * **Nota de Ingesta:** Se prescinde de Docling, empleando en su lugar adaptadores específicos modulares y de alta compatibilidad (`pymupdf` para PDFs,
+fbc4adcc | local-llm-rag/TECH_STACK.md:124-134 |  | Criterios de procesamiento - Preservar la estructura original siempre que sea posible. - Mantener la procedencia de cada fragmento. - Conservar metad
+55b29fd6 | local-llm-rag/TECH_STACK.md:135-138 |  | Estrategia de chunking Se utilizará una estrategia de chunking híbrida, adaptada a la naturaleza del contenido. El código fuente y la documentación s
+64203a68 | local-llm-rag/TECH_STACK.md:139-145 |  | Código fuente **Estrategia: AST-based chunking mediante Tree-sitter.** La fragmentación utilizará la estructura sintáctica del código para evitar di
+a33a13f5 | local-llm-rag/TECH_STACK.md:146-152 |  | - Cada función o método constituirá inicialmente un chunk independiente. - Las clases pequeñas se conservarán en un único chunk cuando su tamaño lo pe
+ba0402f1 | local-llm-rag/TECH_STACK.md:153-173 |  | Documentación **Estrategia: Recursive Text Splitting adaptado a la estructura documental.** La fragmentación tendrá en cuenta la jerarquía y organiz
+2921ab67 | local-llm-rag/TECH_STACK.md:174-175 |  | Estos valores son iniciales y podrán ajustarse mediante la evaluación del sistema RAG.
+4e7cb523 | local-llm-rag/TECH_STACK.md:176-180 |  | Contexto y metadatos Cada chunk conservará información sobre su procedencia y contexto estructural. Se utilizará una representación común con los si
+4f71c4c5 | local-llm-rag/TECH_STACK.md:181-192 |  | | Campo | Descripción | |---|---| | `chunk_id` | Identificador único del fragmento. | | `document_id` | Identificador del documento de origen. | | `co
+bb2fda42 | local-llm-rag/TECH_STACK.md:193-198 |  | El contexto adicional se conservará preferentemente mediante metadatos. Cuando aporte información relevante para la recuperación semántica, podrá inco
+65858e0d | local-llm-rag/TECH_STACK.md:199-199 |  | Consideraciones generales
+49d3489f | local-llm-rag/TECH_STACK.md:200-202 |  | - El tamaño de los chunks deberá ser compatible con el límite de entrada del modelo de embeddings. `multilingual-e5-small` admite 512 tokens, inferior
+47f699c9 | local-llm-rag/TECH_STACK.md:203-203 |  | 
+10398594 | local-llm-rag/TECH_STACK.md:204-210 |  | 4. Embeddings **Modelo inicial: `intfloat/multilingual-e5-small`** Se utilizará para transformar documentos y consultas en representaciones vectoria
+7fb3e176 | local-llm-rag/TECH_STACK.md:211-219 |  | - **Biblioteca:** Sentence Transformers. - **Backend:** PyTorch. - **Precisión:** FP32 inicialmente, salvo que las pruebas justifiquen otra configurac
+87890e6a | local-llm-rag/TECH_STACK.md:220-220 |  | La elección de este modelo y su ejecución en CPU constituye la configuración inicial del sistema. El `Embedder` está implementado y validado técnicame
+8d3a2a40 | local-llm-rag/TECH_STACK.md:221-221 |  | El modelo anterior, `Qwen/Qwen3-Embedding-0.6B`, sí se ha probado técnicamente en la NVIDIA RTX 3050 Laptop de 4 GB de VRAM mediante Sentence Transfor
+2e3660ad | local-llm-rag/TECH_STACK.md:222-225 |  | La generación de embeddings será independiente del modelo generativo. Inicialmente, código y documentación compartirán el mismo espacio vectorial. Se
+5ead9741 | local-llm-rag/TECH_STACK.md:226-240 |  | 5. Almacenamiento vectorial **Qdrant** Base de datos vectorial encargada de almacenar los embeddings y permitir su recuperación mediante búsquedas d
+390a9966 | local-llm-rag/TECH_STACK.md:241-245 |  | > **Estado:** implementado en la Fase 3 (`src/embeddings/vector_store.py`, clase `VectorStore`) con `qdrant-client` 1.20.0 en modo local persistente (
+60d2a286 | local-llm-rag/TECH_STACK.md:246-247 |  | > - El modo local bloquea la carpeta del índice y admite un único proceso a la vez; en Windows es necesario llamar a `close()`. Habrá que tenerlo en c
+5ccfdafa | local-llm-rag/TECH_STACK.md:248-255 | 6.1. Búsqueda semántica | 6. Sistema de recuperación (Retrieval) El sistema utilizará una estrategia de búsqueda híbrida para mejorar la recuperación de información técnica.
+c3f6848b | local-llm-rag/TECH_STACK.md:256-262 |  | 6.2. Búsqueda léxica **rank-bm25** Se utilizará para recuperar documentos mediante coincidencias léxicas. Resulta especialmente útil para búsquedas
+c93559d1 | local-llm-rag/TECH_STACK.md:263-267 |  | > **Estado:** implementado en la Fase 4 (`src/retrieval/bm25_index.py`, clase `BM25Index`) con `BM25Okapi` de `rank-bm25` (versión por registrar, ver
+af86cf3c | local-llm-rag/TECH_STACK.md:268-269 |  | > - Los filtros por metadatos (igualdad por campo del payload) se aplican tras puntuar todo el corpus, igual que en Qdrant, y se descartan los resulta
+02e03c9e | local-llm-rag/TECH_STACK.md:270-293 |  | 6.3. Búsqueda híbrida y combinación de resultados Se utilizará **Reciprocal Rank Fusion (RRF)** para combinar los resultados de la búsqueda semántica
+1646717f | local-llm-rag/TECH_STACK.md:294-294 |  | El resultado de esta fase será un conjunto de hasta 20 candidatos ordenados por relevancia híbrida. En la configuración inicial, estos resultados se u
+2266ee3c | local-llm-rag/TECH_STACK.md:295-300 |  | > **Estado:** implementado en la Fase 4 (`src/retrieval/fusion.py` y `src/retrieval/hybrid.py`) con los parámetros indicados (20 resultados por buscad
+bf7853d3 | local-llm-rag/TECH_STACK.md:301-301 |  | 
+8af726d4 | local-llm-rag/TECH_STACK.md:302-308 |  | 6.4. Reranking **No se incorporará un modelo de reranking en la primera versión.** La recuperación inicial combinará búsqueda semántica mediante Qdr
+e4e5d55a | local-llm-rag/TECH_STACK.md:309-309 |  | El reranking queda como mejora opcional. Se estudiará su incorporación únicamente si la evaluación demuestra que la búsqueda híbrida no ordena los res
+d134b269 | local-llm-rag/TECH_STACK.md:310-311 |  | La prueba individual de `Qwen/Qwen3-Reranker-0.6B` sí confirmó su funcionamiento técnico en GPU mediante Sentence Transformers (CrossEncoder), FP16, l
+f87b1f75 | local-llm-rag/TECH_STACK.md:312-317 |  | 7. Diseño de prompts y gestión del contexto El sistema utilizará una estructura de prompts común para todos los proyectos, con instrucciones específi
+b033462e | local-llm-rag/TECH_STACK.md:318-340 |  | 7.1. Modos de funcionamiento El asistente dispondrá de dos modos de funcionamiento: **PROGRAMMER** El asistente actuará como programador y estará o
+a26c0b86 | local-llm-rag/TECH_STACK.md:341-344 |  | El modo de funcionamiento se configurará por proyecto. No se utilizará clasificación automática de intenciones para determinar qué modo aplicar. La e
+f8449354 | local-llm-rag/TECH_STACK.md:345-354 |  | 7.2. Estructura del prompt El prompt se construirá dinámicamente a partir de los siguientes elementos: 1. **System Prompt:** instrucciones generales
+e5cd1a40 | local-llm-rag/TECH_STACK.md:355-356 |  | Cada bloque se mantendrá separado mediante delimitadores explícitos para facilitar su identificación por parte del modelo.
+118286cf | local-llm-rag/TECH_STACK.md:357-361 |  | 7.3. Política de conocimiento y uso del RAG El sistema seguirá una política de RAG prioritario con distinción de fuentes. Criterios:
+6ccb07fc | local-llm-rag/TECH_STACK.md:362-367 |  | - Priorizar la información recuperada cuando la consulta esté relacionada con los documentos o el código del proyecto. - Utilizar los conocimientos ge
+9c58d175 | local-llm-rag/TECH_STACK.md:368-375 |  | Se distinguirán dos situaciones: - **Sin resultados recuperados:** el sistema no ha obtenido fragmentos para proporcionar al modelo. El asistente deb
+1905f71a | local-llm-rag/TECH_STACK.md:376-379 |  | Esta decisión se validará mediante el sistema de evaluación, prestando especial atención a la capacidad del modelo para reconocer información insufici
+da3814f8 | local-llm-rag/TECH_STACK.md:380-392 |  | 7.4. Gestión del historial de conversación El historial se incorporará directamente al prompt, sin utilizar una inferencia adicional para reformular
+3ee9c3c3 | local-llm-rag/TECH_STACK.md:393-394 |  | El presupuesto inicial de 500 tokens se considerará un valor experimental. Su adecuación podrá evaluarse mediante la comparación de diferentes configu
+1ed3b9cc | local-llm-rag/TECH_STACK.md:395-408 |  | 7.5. Gestión del contexto RAG El contexto RAG tendrá un presupuesto máximo inicial de 2.500 tokens. Después de la búsqueda híbrida, se seleccionarán
+4dc694df | local-llm-rag/TECH_STACK.md:409-417 |  | Criterios de truncamiento: - Código: conservar funciones, métodos y bloques completos siempre que sea posible. - Documentación: conservar párrafos, l
+41b18131 | local-llm-rag/TECH_STACK.md:418-419 |  | Cualquier modificación de estos parámetros deberá considerar tanto los resultados de Retrieval como los de Generation y End-to-End.
+f297cdc1 | local-llm-rag/TECH_STACK.md:420-435 |  | Presupuesto global de contexto El modelo generativo tendrá una longitud de contexto inicial de 4.096 tokens. Los presupuestos de historial y context
+116993c6 | local-llm-rag/TECH_STACK.md:436-455 |  | 7.6. Formato de los fragmentos recuperados Cada fragmento incorporado al contexto tendrá un identificador temporal para permitir su referencia durant
+9d24b8e8 | local-llm-rag/TECH_STACK.md:456-465 |  | | Campo | Descripción | |---|---| | Identificador | Referencia temporal del fragmento (`S1`, `S2`, etc.). | | Source | Ruta del archivo original. | |
+da408d6c | local-llm-rag/TECH_STACK.md:466-483 |  | Estos campos se obtendrán de los metadatos persistentes de los chunks: | Campo del contexto | Metadato persistente | |---|---| | Source | `source` |
+83cd4642 | local-llm-rag/TECH_STACK.md:484-502 |  | 7.7. Política de referencias Las respuestas deberán utilizar referencias inline para identificar la procedencia de la información documental. Cada r
+977da0a1 | local-llm-rag/TECH_STACK.md:503-505 |  | Esta validación garantiza que las referencias apunten a fragmentos existentes, pero no verifica semánticamente que el contenido de cada fragmento resp
+128f5b8e | local-llm-rag/TECH_STACK.md:506-508 |  | > **Estado (Fase 5):** implementado en `src/generation/` con Python puro. Detalle de lo realizado: > > - **Prompt:** el system prompt (bloque común má
+c2b74e2d | local-llm-rag/TECH_STACK.md:509-510 |  | > - **Documentos como datos (7.3):** instrucción en el system prompt, recordatorio al final del mensaje de usuario y `sanitize`, que neutraliza delimi
+2af7320a | local-llm-rag/TECH_STACK.md:511-513 |  | > - **Referencias (7.7):** `citations.py` valida la existencia de los identificadores citados y construye la lista de fuentes con los fragmentos realm
+dd211166 | local-llm-rag/TECH_STACK.md:514-515 |  | 8. Interfaz de usuario y comunicación con el sistema
+63bccecc | local-llm-rag/TECH_STACK.md:516-527 |  | 8.1. Arquitectura de interacción El sistema dispondrá inicialmente de una aplicación web independiente para interactuar con el asistente. La arquite
+b05d36a3 | local-llm-rag/TECH_STACK.md:528-544 |  | 8.2. Tecnologías seleccionadas **Frontend: React + Vite** Se utilizará React para desarrollar la interfaz de usuario y Vite como entorno de desarrol
+cbcee269 | local-llm-rag/TECH_STACK.md:545-548 |  | Se utilizará una API REST para las operaciones generales del sistema. Para la generación de respuestas se utilizará Server-Sent Events (SSE), permiti
+aa1ce474 | local-llm-rag/TECH_STACK.md:549-557 |  | 8.3. Desacoplamiento e integración con clientes externos La API se diseñará independientemente de la aplicación web, de manera que cualquier cliente
+29f84d0a | local-llm-rag/TECH_STACK.md:558-559 |  | La implementación inicial se centrará en las consultas independientes. La incorporación de contexto externo se desarrollará cuando se aborde la integr
+5d2d2304 | local-llm-rag/TECH_STACK.md:560-562 |  | 8.4. Principios de diseño La arquitectura seguirá los siguientes principios:
+b060e7fd | local-llm-rag/TECH_STACK.md:563-567 |  | - **Independencia del cliente:** el backend no dependerá de ninguna interfaz concreta. - **Desacoplamiento:** el motor RAG mantendrá su independencia
+5ac300f6 | local-llm-rag/TECH_STACK.md:568-569 |  | La arquitectura resultante permitirá utilizar el mismo motor RAG desde diferentes interfaces sin duplicar su implementación.
+68eff9b6 | local-llm-rag/TECH_STACK.md:570-572 |  | 9. Arquitectura general El flujo principal del sistema será:
+9c6ecf63 | local-llm-rag/TECH_STACK.md:573-582 |  | 1. **Ingesta:** recepción de documentos y código fuente. 2. **Procesamiento:** extracción y normalización del contenido. 3. **Chunking:** división del
+c3b1b278 | local-llm-rag/TECH_STACK.md:583-583 |  | 10. Stack tecnológico consolidado
+64469090 | local-llm-rag/TECH_STACK.md:584-596 |  | | Componente | Tecnología | |---|---| | Lenguaje | Python 3.11 | | Gestión del entorno y dependencias | uv (`pyproject.toml` + `uv.lock`) | | Framewor
+69bbc4fb | local-llm-rag/TECH_STACK.md:597-610 |  | | Modelo generativo | `Qwen/Qwen2.5-Coder-1.5B-Instruct` | | Cuantización LLM | bitsandbytes (NF4, 4 bits) | | Ingesta PDF | pymupdf | | Ingesta Offic
+de10acaf | local-llm-rag/TECH_STACK.md:611-614 |  | | Reranking | No incluido inicialmente; etapa opcional futura | | Backend API | FastAPI | | Frontend | React + Vite | | Comunicación | REST + Server-S
+36b2bcb0 | local-llm-rag/TECH_STACK.md:615-615 |  | 
+e379630f | local-llm-rag/TECH_STACK.md:616-617 |  | 11. Estrategia de evaluación de la calidad del RAG
+96aa86be | local-llm-rag/TECH_STACK.md:618-629 |  | 11.1. Objetivo Se establecerá un sistema de evaluación que permita medir la calidad del RAG y validar experimentalmente las decisiones adoptadas en s
+8f09aa5f | local-llm-rag/TECH_STACK.md:630-644 |  | 11.2. Conjunto de evaluación (Evaluation Dataset) Se construirá un conjunto de preguntas elaboradas manualmente a partir de código fuente y documenta
+e7477c91 | local-llm-rag/TECH_STACK.md:645-653 |  | - **3:** fragmento directamente necesario para responder. - **2:** fragmento que aporta información importante. - **1:** fragmento relacionado, pero s
+a28f631a | local-llm-rag/TECH_STACK.md:654-668 |  | 11.3. Evaluación de Retrieval Se evaluará la capacidad de los distintos componentes de recuperación para encontrar y ordenar los fragmentos relevante
+af161775 | local-llm-rag/TECH_STACK.md:669-677 |  | La evaluación permitirá analizar las distintas etapas del proceso: - Búsqueda semántica mediante Qdrant. - Búsqueda léxica mediante BM25. - Combinaci
+90fd0c98 | local-llm-rag/TECH_STACK.md:678-690 |  | 11.4. Evaluación de Generation Se evaluará la calidad de las respuestas generadas por el LLM y su utilización del contexto recuperado. Se contemplar
+03dd1d39 | local-llm-rag/TECH_STACK.md:691-698 |  | Se combinarán evaluadores automáticos con revisión humana. La corrección técnica y la correspondencia entre afirmaciones y fuentes requerirán especial
+e5a403c1 | local-llm-rag/TECH_STACK.md:699-713 |  | 11.5. Evaluación End-to-End Se evaluará el comportamiento del sistema completo desde la recepción de la consulta hasta la generación de la respuesta.
+c1719390 | local-llm-rag/TECH_STACK.md:714-732 |  | 11.6. Pipeline de evaluación Se implementará un proceso de evaluación independiente del pipeline de producción. Sus componentes serán: 1. **Evaluat
+c2ac1be2 | local-llm-rag/TECH_STACK.md:733-734 |  | Los resultados se almacenarán en formato JSON para facilitar su consulta y comparación entre diferentes ejecuciones.
+aecebe39 | local-llm-rag/TECH_STACK.md:735-752 |  | 11.7. Comparación de configuraciones El sistema de evaluación permitirá comparar distintas configuraciones del RAG utilizando el mismo conjunto de pr
+21e11d01 | local-llm-rag/TECH_STACK.md:753-762 |  | 11.8. Tecnologías de evaluación Inicialmente se priorizarán implementaciones propias para las métricas de recuperación y la gestión de los resultados
+426bbdef | local-llm-rag/TECH_STACK.md:763-765 |  | 12. Decisiones pendientes Las siguientes cuestiones deberán resolverse mediante pruebas y evaluación:
+27c1a653 | local-llm-rag/TECH_STACK.md:766-770 |  | - Preparar el conjunto inicial de evaluación con consultas representativas de código y documentación. - Validar la calidad de recuperación de `intfloa
+f9cd543b | local-llm-rag/TECH_STACK.md:771-774 |  | - Medir las limitaciones del generador observadas en la Fase 5: citas ausentes, abstención ante contexto irrelevante, copia del contexto, idioma y res
+dc85f1e1 | local-llm-rag/TECH_STACK.md:775-777 |  | - Sustituir las rutas absolutas en `source` y `document_id` por rutas relativas a una raíz configurable (afecta a los cinco lectores y a `DocumentMeta
+1e21a5f5 | local-llm-rag/TECH_STACK.md:778-782 |  | Resuelto: los límites prácticos de contexto y generación del modelo generativo se evaluaron en la Fase 0 (ver sección 2.3). Queda pendiente únicamente
+f97a0b4b | local-llm-rag/TECH_STACK.md:783-786 |  | Resuelto en la Fase 5: presupuestos medidos con el tokenizador de Qwen y la plantilla de chat, orden de recorte bajo el presupuesto global, referencia
+b8f7ebc9 | local-llm-rag/TECH_STACK.md:787-802 |  | 13. Estado de implementación | Fase | Componente | Estado | |---|---|---| | 0 | Entorno, GPU y arquitectura de modelos | Completada | | 1 | Ingesta d
+e37c0565 | local-llm-rag/retrieval/__init__.py:1-8 | module_root | """Recuperación semántica, léxica e híbrida (Fase 4).""" from src.retrieval.base import RetrievalResult from src.retrieval.bm25_index import BM25Inde
+29971b73 | local-llm-rag/retrieval/base.py:8-26 | RetrievalResult | class RetrievalResult: """Un fragmento recuperado, con su trazabilidad por buscador. `score` depende del modo: similitud coseno (semántico),
+073a2be8 | local-llm-rag/retrieval/base.py:25-26 | RetrievalResult.content | def content(self) -> str: return self.payload.get("content", "")
+2faa33fe | local-llm-rag/retrieval/bm25_index.py:15-24 | _searchable_text | def _searchable_text(payload: Dict[str, Any]) -> str: """Contenido + metadatos que ayudan a localizar identificadores.""" source = payload.get
+b2f57f03 | local-llm-rag/retrieval/bm25_index.py:27-95 | BM25Index | class BM25Index: """BM25Okapi sobre los payloads de la colección. Los filtros se aplican tras puntuar (el IDF se calcula sobre todo el co
+2e2d7462 | local-llm-rag/retrieval/bm25_index.py:35-39 | BM25Index.__init__ | def __init__(self, vector_store: Any): self.vector_store = vector_store self._payloads: List[Dict[str, Any]] = [] self._bm
+4f842ea5 | local-llm-rag/retrieval/bm25_index.py:41-42 | BM25Index.__len__ | def __len__(self) -> int: return len(self._payloads)
+75ca799a | local-llm-rag/retrieval/bm25_index.py:44-55 | BM25Index.refresh | def refresh(self) -> None: """Reconstruye el índice desde el almacén vectorial.""" unique: Dict[str, Dict[str, Any]] = {}
+fe1c0c19 | local-llm-rag/retrieval/bm25_index.py:57-65 | BM25Index.ensure_fresh | def ensure_fresh(self) -> None: """Reconstruye si el número de chunks difiere del de Qdrant. Limitación: no detecta cambios que m
+b02317c7 | local-llm-rag/retrieval/bm25_index.py:67-95 | BM25Index.search | def search( self, query: str, limit: int = 20, filters: Optional[Dict[str, Any]] = None, ) -> List[Dict[str, A
+eebc061a | local-llm-rag/retrieval/fusion.py:7-29 | reciprocal_rank_fusion | def reciprocal_rank_fusion( rankings: Dict[str, List[str]], k: int = 60, weights: Optional[Dict[str, float]] = None, limit: int = 20,
+56d2e96c | local-llm-rag/retrieval/hybrid.py:10-87 | HybridRetriever | class HybridRetriever: """Orquesta Embedder, VectorStore, BM25Index y RRF. Expone los tres modos por separado para poder compararlos en la Fa
+ce6b9713 | local-llm-rag/retrieval/hybrid.py:17-29 | HybridRetriever.__init__ | def __init__( self, embedder: Any, vector_store: Any, bm25_index: Optional[BM25Index] = None, rrf_k: int =
+12d1d632 | local-llm-rag/retrieval/hybrid.py:31-33 | HybridRetriever.refresh | def refresh(self) -> None: """Reconstruye BM25 (llamar tras add_chunks / delete_by_document).""" self.bm25_index.refresh()
+f899f207 | local-llm-rag/retrieval/hybrid.py:35-37 | HybridRetriever._semantic_raw | def _semantic_raw(self, query: str, limit: int, filters: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]: vector = self.embedder.embed_q
+0980815f | local-llm-rag/retrieval/hybrid.py:39-48 | HybridRetriever.search_semantic | def search_semantic( self, query: str, limit: int = 20, filters: Optional[Dict[str, Any]] = None ) -> List[RetrievalResult]: r
+1d4aa79e | local-llm-rag/retrieval/hybrid.py:50-59 | HybridRetriever.search_lexical | def search_lexical( self, query: str, limit: int = 20, filters: Optional[Dict[str, Any]] = None ) -> List[RetrievalResult]: re
+80243dd1 | local-llm-rag/retrieval/hybrid.py:61-87 | HybridRetriever.search_hybrid | def search_hybrid( self, query: str, limit: int = 20, per_retriever: int = 20, filters: Optional[Dict[str,
+f26c2b03 | local-llm-rag/retrieval/tokenizer.py:18-20 | _strip_accents | def _strip_accents(text: str) -> str: decomposed = unicodedata.normalize("NFKD", text) return "".join(c for c in decomposed if not unicodedata
+212f7472 | local-llm-rag/retrieval/tokenizer.py:23-35 | tokenize | def tokenize(text: str) -> List[str]: tokens: List[str] = [] for word in _WORD_RE.findall(_strip_accents(text)): word = word.strip("_"
