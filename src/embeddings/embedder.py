@@ -18,7 +18,7 @@ def _disable_cuda_capture_query() -> None:
     de acceso, que no se puede capturar. Sin CUDA la respuesta correcta es siempre False.
     """
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # PyTorch avisa de que no hay gráfica: aquí es lo esperado
+        warnings.filterwarnings("ignore", message="cudaGetDeviceCount")  # esperado sin gráfica
         has_cuda = torch.cuda.is_available()
     if not has_cuda:
         torch.cuda.is_current_stream_capturing = lambda: False
