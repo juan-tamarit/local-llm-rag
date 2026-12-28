@@ -164,15 +164,17 @@ Decisión de arquitectura definitiva:
   - `src/generation/prompt_builder.py`: `build_prompt`. Ajusta el prompt al presupuesto global con la plantilla real. Sin fragmentos añade un marcador y una nota de "sin documentos"; con fragmentos añade un recordatorio final con el idioma.
   - `src/generation/llm.py`: `LLM`, con `generate()` y `generate_stream()` (hilo y `TextIteratorStreamer`). Determinista por defecto (`temperature=0.0`).
   - `src/generation/ollama.py`: `OllamaLLM`, con la misma interfaz que `LLM`, y `EstimatedTokenCounter`. Es el motor por defecto (`qwen3.5:4b`), añadido después de la Fase 5.
-  - `src/generation/engine.py`: `load_generator()`, generador y contador del motor elegido.
+  - `src/generation/engine.py`: `load_generator()`, generador, contador y presupuestos del motor elegido.
   - `src/generation/citations.py`: `extract_refs` (admite `[S1]`, `[S1][S2]` y `[S1, S2]`) y `build_result`, que separa referencias válidas e inválidas y marca `uncited`.
   - `src/generation/pipeline.py`: `RAGGenerator` con `answer()` y `answer_stream()`.
   - `src/model_paths.py`: `generator_engine()` y `generator_model()`, motor y modelo elegidos en `config.toml` o `config.local.toml`; `local_model_path()`, resuelve su carpeta en `models/` y lo descarga si falta.
+  - `src/model_choice.py` y `scripts/model.py`: consultar y cambiar el modelo, descargándolo si falta.
   - `scripts/download_models.py`, `scripts/ingest.py`, `scripts/smoke_llm.py` y `scripts/smoke_pipeline.py`.
+  - `tests/test_ollama.py` y `tests/test_model_choice.py`: motor Ollama y cambio de modelo, con servidor y descargas simulados.
   - `tests/test_generation.py`: pruebas de la lógica pura, sin GPU (contexto, historial, prompt, citas, saneamiento, marca `uncited`, system prompt, idioma).
 * **Parámetros por defecto (`GenerationConfig`):** contexto global 4.096 tokens, RAG 2.500, máximo 5 fragmentos, historial 500 y reserva para la respuesta 512. Todos son experimentales y se ajustarán en la Fase 6.
 * **Decisiones de implementación:**
-  - Los presupuestos se miden con el tokenizador de Qwen y la plantilla de chat, no con el de e5.
+  - Con Transformers los presupuestos son exactos: se miden con el tokenizador del modelo y su plantilla de chat, no con el de e5. Con Ollama son estimados por exceso (`EstimatedTokenCounter`), y Ollama rechaza el prompt que no cabe. El contexto y la respuesta se ajustan con `contexto` y `respuesta` en la configuración.
   - Orden de recorte bajo el presupuesto global: primero el contexto RAG, después el historial; nunca el system prompt ni la pregunta.
   - Si un fragmento no cabe se descarta; el truncamiento estructural (por bloques de código o párrafos) queda como mejora posterior.
   - Lo que se puede decidir en código se decide en código: el caso "sin resultados" lo detecta el constructor del prompt y el idioma se fija con `detect_language`, porque el modelo de 1,5B ignoraba esas reglas cuando solo estaban en el system prompt.

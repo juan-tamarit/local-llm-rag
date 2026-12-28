@@ -83,17 +83,34 @@ descarga la primera vez que se usa; después ya no hace falta conexión. Para
 descargar por adelantado lo que vaya en `models/`:
 `uv run python -m scripts.download_models`.
 
-Para usar otro modelo, crea `config.local.toml` en la raíz. Solo afecta a tu
-ordenador, y cada ajuste que no pongas se toma de `config.toml`:
+Para ver qué modelo se usa y cuáles tienes instalados, con su tamaño, y para
+cambiar a otro (se descarga si falta):
+
+``` bash
+uv run python -m scripts.model
+uv run python -m scripts.model qwen2.5-coder:3b
+```
+
+La elección se guarda en `config.local.toml`, en la raíz, que solo afecta a tu
+ordenador. También puedes editarlo a mano; cada ajuste que no pongas se toma de
+`config.toml`, y lo que esté mal escrito se avisa:
 
 ``` toml
 [modelos]
 generador = "qwen2.5-coder:3b"
+contexto = 4096    # tokens que el modelo lee y escribe
+respuesta = 512    # parte de ese límite reservada a la respuesta
 ```
 
 El generador también puede ejecutarse con Transformers, que necesita una gráfica
 NVIDIA con memoria suficiente. Cambia a la vez el motor y el modelo, porque cada
 motor nombra los modelos a su manera:
+
+``` bash
+uv run python -m scripts.model Qwen/Qwen2.5-Coder-1.5B-Instruct --motor transformers
+```
+
+o, a mano:
 
 ``` toml
 [modelos]
@@ -102,7 +119,8 @@ generador = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 ```
 
 Con Transformers sirven los modelos de chat de Hugging Face cuya plantilla admita
-mensajes de sistema, como los Qwen. Se descargan en `models/`.
+mensajes de sistema, como los Qwen, con pesos `.safetensors` o `.bin` (los que
+solo traen GGUF se rechazan). Se descargan en `models/`.
 
 Pruebas: `uv run python -m pytest -q`. La primera vez descargan el modelo de
 embeddings (unos 920 MB).

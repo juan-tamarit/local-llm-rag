@@ -67,9 +67,9 @@ El índice de PyTorch (`cu130`) se declara con `explicit = true` en `pyproject.t
 
 ### 2.3. Modelo generativo
 
-El generador es intercambiable y se elige con `motor` y `generador` en `config.toml`:
+El generador es intercambiable y se elige con `motor` y `generador` en `config.toml` o `config.local.toml` (también con `scripts/model.py`):
 
-- **Ollama (por defecto), `qwen3.5:4b`:** funciona con o sin gráfica. Se usa su API local (`/api/chat`) con la librería estándar, sin razonamiento previo (`think: false`) y con el contexto y la respuesta limitados (`num_ctx`, `num_predict`). Como no permite contar tokens por adelantado, los presupuestos usan una estimación por exceso: entre 1,1 y 2,1 veces lo real (mediana 1,45) en los documentos y el código de este repositorio, medida con el tokenizador de Qwen2.5. Si aun así un prompt no cabe, Ollama lo rechaza (`truncate: false`) en vez de recortarlo sin avisar.
+- **Ollama (por defecto), `qwen3.5:4b`:** funciona con o sin gráfica. Se usa su API local (`/api/chat`) con la librería estándar, sin razonamiento previo (`think: false`) y con el contexto y la respuesta limitados (`num_ctx`, `num_predict`). Como no permite contar tokens por adelantado, los presupuestos usan una estimación por exceso: entre 1,1 y 3,1 veces lo real (mediana 1,55) en los documentos y el código de este repositorio, medida con el tokenizador de Qwen2.5. Si aun así un prompt no cabe, Ollama lo rechaza (`truncate: false`) en vez de recortarlo sin avisar.
 - **Transformers (alternativa):** el modelo que se describe a continuación.
 
 **Qwen/Qwen2.5-Coder-1.5B-Instruct**
@@ -118,7 +118,7 @@ El proyecto debe funcionar sin acceso a internet. Cada modelo se descarga una so
 - El motor y el modelo del generador se eligen en `config.toml`; `config.local.toml` (no se versiona) manda sobre él, ajuste por ajuste, en cada ordenador. Los modelos de Ollama los guarda Ollama, no `models/`. El de embeddings es fijo, porque el índice depende de su dimensión y sus prefijos.
 - Modelos por defecto: `qwen3.5:4b` (Ollama) e `intfloat/multilingual-e5-small`.
 - Se guardan los pesos originales (FP16 en el caso de Qwen), porque la cuantización NF4 se aplica al cargar el modelo.
-- `src/model_paths.py` (`local_model_path`) resuelve la ruta y descarga el modelo si falta. La descarga usa una carpeta `.parcial`, que solo recibe el nombre definitivo al completarse.
+- `src/model_paths.py` (`local_model_path`) resuelve la ruta y descarga el modelo si falta. La descarga usa una carpeta `.parcial`, que solo recibe el nombre definitivo al completarse. Antes de descargar comprueba que el repositorio traiga `config.json` y pesos que Transformers cargue (`.safetensors` o `.bin`).
 - Cargan desde `models/` `LLM` (`src/generation/llm.py`), `TokenCounter` (`src/generation/token_counter.py`) y `Embedder` (`src/embeddings/embedder.py`).
 - Como medida adicional, se puede definir `HF_HUB_OFFLINE=1` en el entorno para impedir cualquier consulta a Hugging Face.
 
@@ -558,7 +558,7 @@ La validación estructural de las referencias y la evaluación de su corresponde
 >
 > - **Prompt:** el system prompt (bloque común más bloque del modo, 212-223 tokens) va en inglés y la respuesta se da en el idioma de la pregunta. El mensaje de usuario usa los delimitadores `<context>` y `<question>`; los fragmentos se formatean como `[DOCUMENT S#]` (7.6). El caso "sin resultados" lo detecta el código (marcador y nota en el mensaje) y el idioma lo fija `detect_language`, porque el modelo de 1,5B ignoraba esas reglas cuando solo estaban en el system prompt.
 > - **Documentos como datos (7.3):** instrucción en el system prompt, recordatorio al final del mensaje de usuario y `sanitize`, que neutraliza delimitadores y elimina órdenes triviales dentro de los documentos. Es una defensa básica, no infalible.
-> - **Historial (7.4) y contexto RAG (7.5):** selección por tokens con el tokenizador de Qwen; presupuestos de 500 y 2.500 tokens, máximo 5 fragmentos, subordinados al presupuesto global de 4.096 con 512 reservados para la respuesta. Bajo presión se recorta primero el contexto RAG y después el historial. El truncamiento estructural de un fragmento que no cabe no está implementado: se descarta y se prueba el siguiente.
+> - **Historial (7.4) y contexto RAG (7.5):** selección por tokens (contados con el tokenizador del modelo en Transformers y estimados en Ollama); presupuestos de 500 y 2.500 tokens, máximo 5 fragmentos, subordinados al presupuesto global de 4.096 con 512 reservados para la respuesta. Bajo presión se recorta primero el contexto RAG y después el historial. El truncamiento estructural de un fragmento que no cabe no está implementado: se descarta y se prueba el siguiente.
 > - **Referencias (7.7):** `citations.py` valida la existencia de los identificadores citados y construye la lista de fuentes con los fragmentos realmente citados. `GenerationResult.uncited` marca las respuestas con contexto que no citan ninguno. La validación semántica sigue pendiente (Fase 6).
 > - **Limitaciones observadas:** en las pruebas con el índice real el modelo no citó fragmentos, no se abstuvo ante contexto irrelevante y en un caso copió el contexto en lugar de redactar (detalle en `PLAN_IMPLEMENTACION.md`). Esto pone a prueba la decisión de 7.3 de que el LLM juzgue la suficiencia del contexto sin umbral de puntuación, y se revisará con los resultados de la Fase 6.
 
@@ -880,7 +880,7 @@ Resuelto en la Fase 4: tokenización de BM25 para código, consistencia de los f
 
 Resuelto en la Fase 6 (hasta ahora): rutas relativas en `source` y `document_id` (normalizadas en `IngestionPipeline` con `base_dir`), registro de lectores en `build_default_pipeline()`, corpus de evaluación congelado con índice propio, formato del dataset (anclas en lugar de `chunk_id` fijos) y primera medición de la recuperación (línea base provisional).
 
-Resuelto en la Fase 5: presupuestos medidos con el tokenizador de Qwen y la plantilla de chat, orden de recorte bajo el presupuesto global, referencias temporales `S#` con validación estructural, saneamiento de delimitadores y órdenes triviales, tratamiento en código de los casos "sin resultados" e idioma, carga local de los modelos desde `models/` y tiempo de embeddings en CPU (7,1 s para 180 chunks) y chunks sobre 512 tokens (2 de 180) del corpus de prueba.
+Resuelto en la Fase 5: presupuestos medidos con el tokenizador de Qwen y la plantilla de chat (con Ollama, estimados), orden de recorte bajo el presupuesto global, referencias temporales `S#` con validación estructural, saneamiento de delimitadores y órdenes triviales, tratamiento en código de los casos "sin resultados" e idioma, carga local de los modelos desde `models/` y tiempo de embeddings en CPU (7,1 s para 180 chunks) y chunks sobre 512 tokens (2 de 180) del corpus de prueba.
 
 Las pruebas técnicas de carga e inferencia de los modelos anteriores se conservan como evidencia experimental, pero no implican que esos modelos formen parte de la configuración inicial seleccionada.
 
