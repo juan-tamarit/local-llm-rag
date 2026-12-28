@@ -9,3 +9,6 @@ motor = "ollama"
 # Con Transformers, "organización/modelo" de Hugging Face; si no está en models/,
 # se descarga la primera vez que se usa.
 generador = "qwen3.5:4b"
+# Límites en tokens: todo lo que el modelo lee y escribe, y la parte reservada a la respuesta.
+# contexto = 4096
+# respuesta = 512

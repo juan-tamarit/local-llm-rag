@@ -4,7 +4,7 @@ from typing import List, Union
 
 import torch
 from sentence_transformers import SentenceTransformer
-from src.model_paths import local_model_path
+from src.model_paths import EMBEDDING_MODEL, local_model_path
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ class Embedder:
 
     def __init__(
         self,
-        model_name: str = "intfloat/multilingual-e5-small",
+        model_name: str = EMBEDDING_MODEL,
         device: str = "cpu",
         batch_size: int = 32,
     ):

@@ -17,12 +17,14 @@ def repo(tmp_path, monkeypatch):
 @pytest.fixture
 def hub(monkeypatch):
     """Hugging Face simulado: anota las descargas y puede fallar a mitad."""
-    state = SimpleNamespace(downloads=[], online=True, interrupted=False)
+    state = SimpleNamespace(downloads=[], online=True, interrupted=False,
+                            files=["config.json", "model.safetensors"])
 
     def repo_info(self, name):
         if not state.online:
             raise ConnectionError("sin conexión")
-        return SimpleNamespace(sha="abc")
+        siblings = [SimpleNamespace(rfilename=file) for file in state.files]
+        return SimpleNamespace(sha="abc", siblings=siblings)
 
     def snapshot_download(name, revision, local_dir, ignore_patterns):
         if not state.online:
@@ -85,7 +87,7 @@ def test_sustituye_una_carpeta_antigua_incompleta_aunque_haya_otra_parcial(repo,
 def test_la_configuracion_local_manda_sobre_la_comun(repo):
     (repo / "config.toml").write_text('[modelos]\ngenerador = "org/comun"', encoding="utf-8")
     assert model_paths.generator_model() == "org/comun"
-    (repo / "config.local.toml").write_text("[otra]\nx = 1", encoding="utf-8")
+    (repo / "config.local.toml").write_text("[modelos]\ncontexto = 2048", encoding="utf-8")
     assert model_paths.generator_model() == "org/comun"
     (repo / "config.local.toml").write_text('[modelos]\ngenerador = "org/mio"', encoding="utf-8")
     assert model_paths.generator_model() == "org/mio"
@@ -101,6 +103,86 @@ def test_configuracion_sin_modelo_o_mal_escrita_se_explica(repo, contenido, codi
     (repo / "config.toml").write_text(contenido, encoding=codificacion)
     with pytest.raises(ValueError, match="config.toml"):
         model_paths.generator_model()
+
+
+@pytest.mark.parametrize("contenido, aviso", [
+    ('generador = "x"', "debe ir debajo"),
+    ('[modelo]\ngenerador = "x"', "no se reconoce `modelo`"),
+    ('modelos = "x"', "no se reconoce `modelos`"),
+    ('[modelos]\ngeneradr = "x"', "ajuste `generadr`"),
+    ('[modelos.otros]\nx = 1', "ajuste `otros`"),
+    ('[modelos]\ngenerador = ""', "`generador` debe ser un texto"),
+    ('[modelos]\nmotor = 1', "`motor` debe ser un texto"),
+    ('[modelos]\ncontexto = "4096"', "`contexto` debe ser un número"),
+    ('[modelos]\nrespuesta = 0', "`respuesta` debe ser un número"),
+    ('[modelos]\ncontexto = true', "`contexto` debe ser un número"),
+])
+def test_lo_mal_escrito_en_la_configuracion_local_se_avisa(repo, contenido, aviso):
+    (repo / "config.toml").write_text('[modelos]\ngenerador = "org/comun"', encoding="utf-8")
+    (repo / "config.local.toml").write_text(contenido, encoding="utf-8")
+    with pytest.raises(ValueError, match=f"config.local.toml.*{aviso}"):
+        model_paths.generator_model()
+
+
+@pytest.mark.parametrize("antes, despues", [
+    ("", '[modelos]\ngenerador = "nuevo:1b"\n'),
+    ('# mío\n[modelos]\n# elegido\ngenerador = "viejo:1b"  # rápido\ncontexto = 2048\n',
+     '# mío\n[modelos]\n# elegido\ngenerador = "nuevo:1b"  # rápido\ncontexto = 2048\n'),
+    ("[modelos]\ngenerador = 'viejo#1'", '[modelos]\ngenerador = "nuevo:1b"\n'),
+    ("\ufeff[modelos]\r\ncontexto = 2048\r\n",
+     '\ufeff[modelos]\r\ngenerador = "nuevo:1b"\r\ncontexto = 2048\r\n'),
+    ("# solo un comentario", '# solo un comentario\n\n[modelos]\ngenerador = "nuevo:1b"\n'),
+    ("[modelos]", '[modelos]\ngenerador = "nuevo:1b"\n'),
+])
+def test_guardar_un_ajuste_conserva_el_resto_del_archivo(repo, antes, despues):
+    local = repo / "config.local.toml"
+    if antes:
+        local.write_bytes(antes.encode())
+    model_paths.save_local_settings({"generador": "nuevo:1b"})
+    assert local.read_bytes().decode() == despues
+    assert [file.name for file in repo.iterdir()] == ["config.local.toml"]
+
+
+def test_un_archivo_que_no_se_sabe_cambiar_se_deja_como_estaba(repo):
+    local = repo / "config.local.toml"
+    local.write_text('modelos = {generador = "viejo:1b"}\n', encoding="utf-8")
+    before = local.read_bytes()
+    with pytest.raises(ValueError, match="Edítalo a mano"):
+        model_paths.save_local_settings({"generador": "nuevo:1b"})
+    assert local.read_bytes() == before
+
+
+def test_un_corte_al_guardar_no_deja_el_archivo_a_medias(repo, monkeypatch):
+    local = repo / "config.local.toml"
+    local.write_text('[modelos]\ngenerador = "viejo:1b"\n', encoding="utf-8")
+    before = local.read_bytes()
+
+    def cut(*args):
+        raise OSError("corte")
+
+    monkeypatch.setattr(model_paths.os, "replace", cut)
+    with pytest.raises(OSError):
+        model_paths.save_local_settings({"generador": "nuevo:1b"})
+    assert local.read_bytes() == before
+
+
+@pytest.mark.parametrize("files", [
+    ["README.md", "modelo-Q4.gguf"],
+    ["config.json", "modelo-Q4.gguf"],
+    ["model.safetensors"],
+    ["config.json", "onnx/model.safetensors"],
+])
+def test_un_formato_no_compatible_se_rechaza_sin_descargar(repo, hub, files):
+    hub.files = files
+    with pytest.raises(RuntimeError, match="formato"):
+        model_paths.local_model_path("org/modelo")
+    assert hub.downloads == []
+
+
+def test_un_nombre_de_ollama_con_transformers_pide_cambiar_los_dos(repo, hub):
+    hub.online = False
+    with pytest.raises(RuntimeError, match="cambiar los dos ajustes"):
+        model_paths.local_model_path("qwen3.5:4b")
 
 
 @pytest.mark.parametrize("module, name", [(llm, "LLM"), (token_counter, "TokenCounter")])

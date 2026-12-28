@@ -1,13 +1,13 @@
 # scripts/smoke_llm.py
 from src.model_paths import generator_engine
 from src.retrieval.base import RetrievalResult
-from src.generation.base import Mode, GenerationConfig
+from src.generation.base import Mode
 from src.generation.engine import load_generator
 from src.generation.prompts import build_system_prompt
 from src.generation.prompt_builder import build_prompt
 from src.generation.citations import build_result
 
-llm, tc = load_generator()
+llm, tc, config = load_generator()
 
 for mode in (Mode.PROGRAMMER, Mode.CONSULTANT):
     print(mode.value, "-> system prompt:", tc.count(build_system_prompt(mode)), "tokens")
@@ -19,7 +19,7 @@ def ask(mode, payloads, question):
     parts = build_prompt(
         system_prompt=build_system_prompt(mode), question=question, history=[],
         results=results, count_tokens=tc.count, count_messages=tc.count_messages,
-        config=GenerationConfig(),
+        config=config,
     )
     answer = llm.generate(parts.messages, max_new_tokens=parts.max_new_tokens)
     res = build_result(answer, parts.context_chunks)
