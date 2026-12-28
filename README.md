@@ -63,6 +63,29 @@ La interfaz se comunica con el backend mediante REST y Server-Sent
 Events (SSE). El backend debe poder utilizarse desde otros clientes sin
 depender del frontend.
 
+## Instalación y elección del modelo
+
+``` bash
+git clone https://github.com/juan-tamarit/local-llm-rag.git
+cd local-llm-rag
+uv sync
+```
+
+Los modelos se guardan en `models/`, dentro del repositorio. Si falta alguno,
+se descarga la primera vez que se usa; después ya no hace falta conexión. Para
+descargarlos por adelantado: `uv run python -m scripts.download_models`.
+
+Para usar otro modelo, crea `config.local.toml` en la raíz. Solo afecta a tu
+ordenador:
+
+``` toml
+[modelos]
+generador = "Qwen/Qwen2.5-Coder-3B-Instruct"
+```
+
+Sirve cualquier modelo de chat de Hugging Face compatible con Transformers. El
+generador necesita una gráfica NVIDIA con memoria suficiente.
+
 ## Estado del desarrollo
 
 El diseño inicial del stack, la arquitectura y el orden de

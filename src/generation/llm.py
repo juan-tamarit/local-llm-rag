@@ -12,19 +12,18 @@ from transformers import (
     TextIteratorStreamer,
 )
 
-from src.model_paths import local_model_path
+from src.model_paths import generator_model, local_model_path
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_MODEL = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 
 
 class LLM:
     """Modelo generativo residente en GPU (NF4 + cómputo FP16, sin offloading)."""
 
-    def __init__(self, model_name: str = DEFAULT_MODEL):
+    def __init__(self, model_name: str | None = None):
         if not torch.cuda.is_available():
             raise RuntimeError("CUDA no disponible: el generador debe ejecutarse en GPU.")
+        model_name = model_name or generator_model()
         self.model_name = model_name
         path = local_model_path(model_name)
         self.tokenizer = AutoTokenizer.from_pretrained(path, local_files_only=True)

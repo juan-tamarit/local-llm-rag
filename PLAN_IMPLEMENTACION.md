@@ -165,7 +165,7 @@ Decisión de arquitectura definitiva:
   - `src/generation/llm.py`: `LLM`, con `generate()` y `generate_stream()` (hilo y `TextIteratorStreamer`). Determinista por defecto (`temperature=0.0`).
   - `src/generation/citations.py`: `extract_refs` (admite `[S1]`, `[S1][S2]` y `[S1, S2]`) y `build_result`, que separa referencias válidas e inválidas y marca `uncited`.
   - `src/generation/pipeline.py`: `RAGGenerator` con `answer()` y `answer_stream()`.
-  - `src/model_paths.py`: `local_model_path()`, resuelve la carpeta de cada modelo en `models/`.
+  - `src/model_paths.py`: `generator_model()`, modelo elegido en `config.toml` o `config.local.toml`; `local_model_path()`, resuelve su carpeta en `models/` y lo descarga si falta.
   - `scripts/download_models.py`, `scripts/ingest.py`, `scripts/smoke_llm.py` y `scripts/smoke_pipeline.py`.
   - `tests/test_generation.py`: pruebas de la lógica pura, sin GPU (contexto, historial, prompt, citas, saneamiento, marca `uncited`, system prompt, idioma).
 * **Parámetros por defecto (`GenerationConfig`):** contexto global 4.096 tokens, RAG 2.500, máximo 5 fragmentos, historial 500 y reserva para la respuesta 512. Todos son experimentales y se ajustarán en la Fase 6.
@@ -177,7 +177,7 @@ Decisión de arquitectura definitiva:
   - Las referencias `S#` son temporales; la lista de fuentes la construye `citations.py` con los fragmentos realmente citados y el modelo no la escribe.
   - El modo (`PROGRAMMER` / `CONSULTANT`) lo elige quien llama; `RAGGenerator` usa `CONSULTANT` por defecto.
   - No se establece umbral de relevancia: la suficiencia del contexto la decide el LLM (§7.3 de `TECH_STACK.md`).
-* **Modelos locales (offline):** los modelos se descargan una sola vez a `models/` con `scripts/download_models.py` y se cargan con `local_files_only=True` desde `llm.py`, `token_counter.py` y `embedder.py`. `models/` no se versiona. Se guardan los pesos originales en FP16, porque la cuantización NF4 se aplica al cargar.
+* **Modelos locales (offline):** los modelos se descargan una sola vez a `models/`, al usarlos por primera vez o con `scripts/download_models.py`, y se cargan con `local_files_only=True` desde `llm.py`, `token_counter.py` y `embedder.py`. `models/` no se versiona. Se guardan los pesos originales en FP16, porque la cuantización NF4 se aplica al cargar.
 * **Mediciones registradas:**
   - System prompt: 212 tokens (`PROGRAMMER`) y 223 (`CONSULTANT`), medidos con el tokenizador de Qwen (la primera versión, más larga, ocupaba unos 425).
   - Prompts completos de las pruebas de humo: entre 289 y 355 tokens, con 0 o 1 fragmento de contexto (documentos de prueba).
