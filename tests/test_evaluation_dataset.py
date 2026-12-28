@@ -97,3 +97,14 @@ def test_resolve_detects_missing_anchor(tmp_path):
     resolved, problems = resolve_relevance(DATA, _index(tmp_path, CHUNKS[:1]))
     assert any("no hay chunk" in p for p in problems)
     assert resolved["q1"] == {"abcd1234-0000": 3}
+
+
+def test_resolve_accepts_chunk_that_grew_upwards(tmp_path):
+    """Un chunk que ahora incluye su decorador empieza antes que el ancla, pero es el mismo."""
+    grown = [{**CHUNKS[0]}, {**CHUNKS[1], "start_line": 5}]
+    resolved, problems = resolve_relevance(DATA, _index(tmp_path, grown))
+    assert problems == []
+    assert resolved["q1"] == {"abcd1234-0000": 3, "ffff0000-1111": 1}
+
+    other_id = [CHUNKS[0], {**CHUNKS[1], "start_line": 5, "chunk_id": "eeee0000-1111"}]
+    assert resolve_relevance(DATA, _index(tmp_path, other_id))[1]

@@ -101,6 +101,23 @@ def load_chunk_index(path: str | Path) -> dict[tuple[str, int, int], list[dict[s
     return index
 
 
+def _grown_chunks(
+    chunk_index: dict[tuple[str, int, int], list[dict[str, Any]]],
+    source: str,
+    start: int,
+    end: int,
+    prefix: str,
+) -> list[dict[str, Any]]:
+    """Chunks del ancla que ahora empiezan antes, por incluir el decorador."""
+    return [
+        row
+        for (row_source, row_start, row_end), rows in chunk_index.items()
+        if row_source == source and row_end == end and row_start < start
+        for row in rows
+        if row["chunk_id"].startswith(prefix)
+    ]
+
+
 def resolve_relevance(
     data: dict[str, Any],
     chunk_index: dict[tuple[str, int, int], list[dict[str, Any]]],
@@ -117,7 +134,7 @@ def resolve_relevance(
         qid = q["id"]
         relevance: dict[str, int] = {}
         for source, start, end, prefix, grade in q["relevant"]:
-            rows = chunk_index.get((source, start, end), [])
+            rows = chunk_index.get((source, start, end)) or _grown_chunks(chunk_index, source, start, end, prefix)
             if not rows:
                 problems.append(f"{qid}: no hay chunk en {source}:{start}-{end}")
                 continue

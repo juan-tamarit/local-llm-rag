@@ -1,6 +1,8 @@
 """Chunker basado en AST utilizando Tree-sitter para código fuente."""
 
+from itertools import groupby
 from pathlib import Path
+import re
 import uuid
 from typing import List, Optional
 import tree_sitter_python as tspython
@@ -47,6 +49,9 @@ class CodeSplitter(BaseChunker):
                 "parent": None,
                 "section": "module_root"
             }]
+        else:
+            # Al final, para que no cambie el índice (y con él el chunk_id) de las definiciones
+            code_blocks += self._extract_loose_code(code_blocks, lines)
 
         for idx, block in enumerate(code_blocks):
             chunk_uuid = str(
@@ -77,14 +82,41 @@ class CodeSplitter(BaseChunker):
 
         return chunks
 
+    def _extract_loose_code(self, definitions: List[dict], lines: List[str]) -> List[dict]:
+        """Agrupa las líneas que no pertenecen a ninguna función ni clase."""
+        covered = {
+            number
+            for block in definitions
+            for number in range(block["start_line"], block["end_line"] + 1)
+        }
+        blocks = []
+        free = (n for n in range(1, len(lines) + 1) if n not in covered)
+        # En un tramo consecutivo, número de línea menos posición es constante
+        for _, run in groupby(enumerate(free), key=lambda pair: pair[1] - pair[0]):
+            numbers = [n for _, n in run if lines[n - 1].strip()]
+            if not numbers:
+                continue
+            start, end = numbers[0], numbers[-1]
+            content = "\n".join(lines[start - 1:end])
+            if re.search(r"\w", content):
+                blocks.append({
+                    "content": content,
+                    "start_line": start,
+                    "end_line": end,
+                    "parent": None,
+                    "section": "module_root"
+                })
+        return blocks
+
     def _extract_ast_nodes(self, node: Node, lines: List[str], parent_name: Optional[str] = None) -> List[dict]:
         """Extrae de forma recursiva funciones, clases y métodos desde los nodos del AST."""
         blocks = []
         
         # En Python, buscamos 'function_definition' y 'class_definition'
         if node.type in ("function_definition", "class_definition"):
-            start_row, start_col = node.start_point
-            end_row, end_col = node.end_point
+            decorated = node.parent is not None and node.parent.type == "decorated_definition"
+            start_row, _ = (node.parent if decorated else node).start_point
+            end_row, _ = node.end_point
             
             # Extraer las líneas de código correspondientes a este nodo
             node_lines = lines[start_row:end_row + 1]

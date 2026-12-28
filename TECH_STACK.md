@@ -158,7 +158,8 @@ La fragmentación utilizará la estructura sintáctica del código para evitar d
 
 Criterios:
 
-- Cada función o método constituirá inicialmente un chunk independiente.
+- Cada función o método constituirá inicialmente un chunk independiente, junto con sus decoradores.
+- Los `import`, las constantes y el resto del código fuera de funciones y clases se indexarán en chunks `module_root`.
 - Las clases pequeñas se conservarán en un único chunk cuando su tamaño lo permita.
 - Las clases grandes se dividirán por métodos, conservando la relación con su clase contenedora.
 - Las funciones y métodos que superen el tamaño máximo se dividirán respetando la estructura sintáctica siempre que sea posible.
