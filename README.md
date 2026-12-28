@@ -83,8 +83,12 @@ ordenador:
 generador = "Qwen/Qwen2.5-Coder-3B-Instruct"
 ```
 
-Sirve cualquier modelo de chat de Hugging Face compatible con Transformers. El
-generador necesita una gráfica NVIDIA con memoria suficiente.
+Sirven los modelos de chat de Hugging Face compatibles con Transformers cuya
+plantilla admita mensajes de sistema, como los Qwen. El generador necesita una
+gráfica NVIDIA con memoria suficiente.
+
+Pruebas: `uv run python -m pytest -q`. La primera vez descargan el modelo de
+embeddings (unos 920 MB).
 
 ## Estado del desarrollo
 
