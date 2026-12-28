@@ -1,4 +1,5 @@
 """Qué modelo se usa y dónde está: dentro del repo, en models/, descargándolo si falta."""
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -17,8 +18,10 @@ def generator_model() -> str:
             continue
         try:
             config = tomllib.loads(path.read_text(encoding="utf-8-sig"))
-        except tomllib.TOMLDecodeError as exc:
-            raise ValueError(f"{filename} no se puede leer: {exc}") from exc
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
+            raise ValueError(f"{filename} no se puede leer (guárdalo en UTF-8): {exc}") from exc
+        if "generador" in config:
+            raise ValueError(f"{filename}: `generador` debe ir debajo de una línea [modelos].")
         model_name = config.get("modelos", {}).get("generador")
         if model_name:
             return model_name
@@ -36,8 +39,6 @@ def local_model_path(model_name: str) -> str:
 def _download(model_name: str, path: Path) -> None:
     # Se descarga en una carpeta provisional: la definitiva solo existe si la descarga se completó.
     partial = path.with_name(path.name + ".parcial")
-    if path.is_dir() and not partial.exists():
-        path.rename(partial)
     print(f"Descargando {model_name} en models/ (solo la primera vez)...")
     try:
         # Sin conexión, snapshot_download puede dar por buena una carpeta incompleta;
@@ -46,9 +47,13 @@ def _download(model_name: str, path: Path) -> None:
         snapshot_download(
             model_name, revision=revision, local_dir=partial, ignore_patterns=IGNORED_FILES
         )
+        # La caché de la descarga puede guardar trozos de intentos cortados.
+        shutil.rmtree(partial / ".cache", ignore_errors=True)
+        if path.is_dir():  # sin config.json: resto incompleto de una descarga antigua
+            shutil.rmtree(path)
         partial.rename(path)
     except Exception as exc:
         raise RuntimeError(
-            f"No se pudo descargar el modelo '{model_name}'. Comprueba el nombre y la conexión; "
-            f"al repetir, la descarga continúa donde se quedó. Detalle: {exc}"
+            f"No se pudo descargar el modelo '{model_name}'. "
+            f"Comprueba el nombre y la conexión y vuelve a intentarlo. Detalle: {exc}"
         ) from exc

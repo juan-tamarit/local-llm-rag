@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from src import model_paths
+from src.generation import llm, token_counter
 
 
 @pytest.fixture
@@ -23,6 +24,8 @@ def hub(monkeypatch):
         return SimpleNamespace(sha="abc")
 
     def snapshot_download(name, revision, local_dir, ignore_patterns):
+        if not state.online:
+            return  # como el real: sin conexión no falla si la carpeta existe
         state.downloads.append(name)
         local_dir.mkdir(parents=True, exist_ok=True)
         (local_dir / "config.json").write_text("{}", encoding="utf-8")
@@ -65,10 +68,17 @@ def test_una_descarga_cortada_no_se_da_por_buena_y_se_puede_repetir(repo, hub):
     assert (repo / "models" / "org--modelo" / "model.safetensors").is_file()
 
 
-def test_retoma_una_carpeta_anterior_sin_configuracion(repo, hub):
-    (repo / "models" / "org--modelo").mkdir(parents=True)
+def test_sustituye_una_carpeta_antigua_incompleta_aunque_haya_otra_parcial(repo, hub):
+    antigua = repo / "models" / "org--modelo"
+    parcial = repo / "models" / "org--modelo.parcial"
+    antigua.mkdir(parents=True)
+    (parcial / ".cache").mkdir(parents=True)
+    (antigua / "resto").write_text("x", encoding="utf-8")
+
     model_paths.local_model_path("org/modelo")
-    assert (repo / "models" / "org--modelo" / "config.json").is_file()
+
+    assert sorted(f.name for f in antigua.iterdir()) == ["config.json", "model.safetensors"]
+    assert not parcial.exists()
 
 
 def test_la_configuracion_local_manda_sobre_la_comun(repo):
@@ -80,11 +90,31 @@ def test_la_configuracion_local_manda_sobre_la_comun(repo):
     assert model_paths.generator_model() == "org/mio"
 
 
-@pytest.mark.parametrize("contenido", ["", "[modelos"])
-def test_configuracion_sin_modelo_o_mal_escrita_se_explica(repo, contenido):
-    (repo / "config.toml").write_text(contenido, encoding="utf-8")
+@pytest.mark.parametrize("contenido, codificacion", [
+    ("", "utf-8"),
+    ("[modelos", "utf-8"),
+    ('generador = "org/mio"', "utf-8"),
+    ('[modelos]\ngenerador = "org/mio"', "utf-16"),
+])
+def test_configuracion_sin_modelo_o_mal_escrita_se_explica(repo, contenido, codificacion):
+    (repo / "config.toml").write_text(contenido, encoding=codificacion)
     with pytest.raises(ValueError, match="config.toml"):
         model_paths.generator_model()
+
+
+@pytest.mark.parametrize("module, name", [(llm, "LLM"), (token_counter, "TokenCounter")])
+def test_generador_y_contador_usan_el_modelo_elegido(monkeypatch, module, name):
+    class Requested(Exception):
+        pass
+
+    def fake_path(model_name):
+        raise Requested(model_name)
+
+    monkeypatch.setattr(llm.torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(module, "generator_model", lambda: "org/elegido")
+    monkeypatch.setattr(module, "local_model_path", fake_path)
+    with pytest.raises(Requested, match="org/elegido"):
+        getattr(module, name)()
 
 
 def test_el_repo_trae_un_modelo_por_defecto():
