@@ -149,3 +149,66 @@ def test_long_section_respects_max_and_keeps_all_text():
   assert all(len(c.content) <= splitter.max_chunk_size for c in chunks)
   for p in PARAS:
     assert any(p.strip() in c.content for c in chunks)
+
+
+def _code_doc(text):
+  return ExtractedDocument(
+      document_id="d",
+      source="m.py",
+      content_type="code",
+      raw_content=text,
+      language="python",
+      metadata=DocumentMetadata(format=".py"),
+  )
+
+
+LOOSE_CODE = (
+    "import os\n"                        # 1
+    "from x import y\n"                  # 2
+    "\n"
+    "LIMIT = 5\n"                        # 4
+    "\n"
+    "@decorador\n"                       # 6
+    "def f():\n"
+    "    return LIMIT\n"                 # 8
+    "\n"
+    "OTRO = 2\n"                         # 10
+    "\n"
+    "class C:\n"                         # 12
+    "    @property\n"
+    "    def g(self):\n"
+    "        return 1\n"                 # 15
+    "\n"
+    "if __name__ == '__main__':\n"       # 17
+    "    f()\n"
+)
+
+
+def test_code_splitter_indexes_code_outside_definitions_with_its_lines():
+  chunks = CodeSplitter().chunk(_code_doc(LOOSE_CODE))
+  lines = LOOSE_CODE.splitlines()
+  loose = [c for c in chunks if c.metadata.section == "module_root"]
+  assert [(c.metadata.start_line, c.metadata.end_line) for c in loose] == [(1, 4), (10, 10), (17, 18)]
+  for c in chunks:
+    assert c.content == "\n".join(lines[c.metadata.start_line - 1:c.metadata.end_line])
+
+
+def test_code_splitter_keeps_decorators_with_their_definition():
+  chunks = {c.metadata.section: c for c in CodeSplitter().chunk(_code_doc(LOOSE_CODE))}
+  assert chunks["f"].content.startswith("@decorador\ndef f")
+  assert chunks["C.g"].content.startswith("    @property\n")
+
+
+def test_code_splitter_keeps_ids_of_definitions():
+  chunks = CodeSplitter().chunk(_code_doc(LOOSE_CODE))
+  ids = {c.metadata.section: c.chunk_id for c in chunks if c.metadata.section != "module_root"}
+  assert ids == {
+      name: str(uuid.uuid5(uuid.NAMESPACE_URL, f"d_code_chunk_{i}"))
+      for i, name in enumerate(["f", "C", "C.g"])
+  }
+
+
+def test_code_splitter_indexes_file_with_only_imports_or_constants():
+  for text in ("import os\nimport sys\n", "A = 1\nB = 2\n"):
+    chunks = CodeSplitter().chunk(_code_doc(text))
+    assert [(c.content, c.metadata.start_line, c.metadata.end_line) for c in chunks] == [(text, 1, 2)]
