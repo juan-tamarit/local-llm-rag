@@ -273,10 +273,10 @@ Qdrant podrá ejecutarse localmente sin necesidad de utilizar servicios externos
 >
 > - Distancia coseno y dimensión 384; se comprueba que la dimensión de una colección existente coincida con la del modelo.
 > - Cada punto usa un UUID determinista (`uuid5`) derivado de `chunk_id`, por lo que el `upsert` es idempotente. Se rechaza un chunk sin `chunk_id`.
-> - Operaciones disponibles: `add_chunks` (por lotes), `delete_by_document`, `search` (con filtros por metadatos, mediante `query_points`), `scroll_all` (para construir BM25), `count` y `close`.
+> - Operaciones disponibles: `add_chunks` (por lotes), `delete_by_document`, `list_documents`, `search` (con filtros por metadatos, mediante `query_points`), `scroll_all` (para construir BM25), `count` y `close`.
 > - El modo local bloquea la carpeta del índice y admite un único proceso a la vez; en Windows es necesario llamar a `close()`. Habrá que tenerlo en cuenta en la Fase 7 (API), donde podría valorarse ejecutar Qdrant como servidor local.
 > - `VectorStore` se construye con `collection_name` y `persist_dir`; el proyecto usa dos índices independientes: `data/indexes/qdrant_db/` (desarrollo) y `data/indexes/eval_qdrant_db/` (evaluación, sobre el corpus congelado).
-> - Para la gestión de documentos desde la web (Fases 7 y 8) falta un `list_documents()` (hoy solo existe `scroll_all`) y un mecanismo para borrar del índice los documentos cuyo archivo ya no existe.
+> - La actualización del índice (`sync_library`, `src/sync.py`) procesa solo los documentos nuevos o cambiados y borra los que ya no están; `list_documents()` servirá también para la gestión desde la web (Fases 7 y 8).
 > - Escala: los 40 ms por chunk en CPU se midieron con 180 chunks. El comportamiento de Qdrant local, de BM25 en memoria y el tiempo de ingesta con bibliotecas de manuales (miles de chunks) no se han medido.
 
 ## 6. Sistema de recuperación (Retrieval)
@@ -630,7 +630,7 @@ La aplicación web incluirá una sección para añadir y quitar documentos de la
 - La API es el único proceso que abre `VectorStore` (el modo local de Qdrant admite uno), y tras cada alta o baja se llama a `HybridRetriever.refresh()`.
 - La ingesta se ejecuta en segundo plano con estado de progreso: embeber en CPU cuesta unos 40 ms por chunk.
 - Solo se ofrecen las extensiones con lector registrado, y el chunker por AST cubre únicamente Python.
-- Hacen falta `list_documents()` en `VectorStore` y un borrado de documentos cuyo archivo ya no existe (`--prune`).
+- `VectorStore.list_documents()` y `sync_library` (`src/sync.py`) ya cubren el listado y la actualización: los documentos cuyo archivo ya no existe se borran siempre, y `--prune` solo hace falta para vaciar el índice cuando la carpeta falta o está vacía.
 
 ## 9. Arquitectura general
 
@@ -868,7 +868,7 @@ Las siguientes cuestiones deberán resolverse mediante pruebas y evaluación:
 - Medir los defectos de chunking observados en el volcado (títulos como chunks de una línea, `section` casi vacío en los `.md`, chunks de clase solapados con los de sus métodos) y decidir con datos si se modifica el chunker.
 - Reconstruir el índice de desarrollo con los documentos actuales (el usado en la última prueba de humo contenía versiones antiguas) y confirmar la suite de pruebas completa tras la Fase 6.0.
 - Elegir los manuales de la colección general (lenguaje, formato, idioma y licencia) y medir la escala con miles de chunks.
-- Implementar la gestión de documentos de la colección general (§8.5): `list_documents()`, borrado de documentos huérfanos, ingesta en segundo plano y carpetas ignoradas.
+- Implementar la gestión de documentos de la colección general (§8.5): ingesta en segundo plano con estado de progreso, sobre `sync_library`.
 - Registrar la versión exacta de `transformers` y `accelerate` (ver `uv.lock`).
 - Reconsiderar LangChain / LangGraph cuando se aborden flujos con estado (user stories, programación orientada a modelos, comportamiento agéntico).
 

@@ -104,6 +104,24 @@ generador = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
 Con Transformers sirven los modelos de chat de Hugging Face cuya plantilla admita
 mensajes de sistema, como los Qwen. Se descargan en `models/`.
 
+## Actualizar la biblioteca
+
+Copia tus documentos en `data/documents/`, mejor con una subcarpeta por fuente, y
+ejecuta:
+
+``` bash
+uv run python -m scripts.ingest
+```
+
+Repite la orden cuando añadas, cambies o quites documentos: solo se procesa lo
+nuevo o modificado y lo que borres desaparece de las respuestas. Si interrumpes la
+ejecución, la siguiente termina el trabajo. Se omiten los formatos sin lector y las
+carpetas ocultas, de entornos, dependencias y cachés; los archivos que no se puedan
+leer se listan al final.
+
+Si la carpeta no existe o está vacía, el índice no se toca. Para vaciarlo a
+propósito, añade `--prune`.
+
 Pruebas: `uv run python -m pytest -q`. La primera vez descargan el modelo de
 embeddings (unos 920 MB).
 
