@@ -3,8 +3,8 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
-src/model_paths.py
 models/
+config.local.toml
 # Corpus de usuario (no versionar)
 data/documents/*
 !data/documents/.gitkeep

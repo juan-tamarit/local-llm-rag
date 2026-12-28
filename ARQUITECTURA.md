@@ -19,7 +19,7 @@ local-llm-rag/
 ├── PLAN_IMPLEMENTACION.md
 ├── frontend/                    # Aplicación web React + Vite (Fase 8, pendiente)
 ├── scripts/                     # Utilidades ejecutables con `uv run python -m scripts.<nombre>`
-│   ├── download_models.py       # Descarga única (con internet) de los modelos a models/
+│   ├── download_models.py       # Descarga por adelantado de los modelos que falten en models/
 │   ├── ingest.py                # Ingesta -> chunking -> embeddings -> indexación en Qdrant (--docs-dir, --index-dir, --collection)
 │   ├── dump_chunks.py           # Vuelca los chunks de un índice a jsonl (referencia para anclar el dataset de evaluación)
 │   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
@@ -27,9 +27,10 @@ local-llm-rag/
 │   ├── inspect_eval.py          # Detalle por consulta de un resultado de evaluación (pendiente de validar con datos reales)
 │   ├── smoke_llm.py             # Prueba de humo del generador y del prompt (requiere GPU)
 │   └── smoke_pipeline.py        # Prueba de humo de RAGGenerator con el índice real
+├── config.toml                  # Modelo generador por defecto (config.local.toml lo cambia en cada ordenador)
 ├── models/                      # Modelos descargados para uso offline (no versionar)
 ├── src/
-│   ├── model_paths.py           # local_model_path(): resuelve la carpeta local de cada modelo en models/
+│   ├── model_paths.py           # generator_model(): modelo elegido; local_model_path(): su carpeta en models/, descargándolo si falta
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
 │   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
 │   │   ├── pipeline.py          # IngestionPipeline: extensión -> lector; con base_dir normaliza source y document_id (rutas relativas)
@@ -72,6 +73,7 @@ local-llm-rag/
 │   ├── documents/               # Biblioteca de documentos fuente: una subcarpeta por fuente (p. ej. local-llm-rag/, manuales/)
 │   └── indexes/                 # Índices persistentes: qdrant_db/ (desarrollo) y eval_qdrant_db/ (evaluación)
 └── tests/
+    ├── test_model_paths.py      # Elección del modelo y descarga si falta (Hugging Face simulado)
     ├── test_ingestion.py        # Lectores, pipeline, rutas relativas, document_id estable y fábrica
     ├── test_processing.py       # Pruebas del módulo de procesamiento
     ├── test_embeddings.py       # Pruebas de embeddings y almacén vectorial (Qdrant)
