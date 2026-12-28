@@ -3,7 +3,6 @@ __pycache__/
 *.py[cod]
 *$py.class
 .venv/
-src/model_paths.py
 models/
 # Corpus de usuario (no versionar)
 data/documents/*
