@@ -1,15 +1,13 @@
 # scripts/smoke_llm.py
-import torch
+from src.model_paths import generator_engine
 from src.retrieval.base import RetrievalResult
 from src.generation.base import Mode, GenerationConfig
-from src.generation.llm import LLM
-from src.generation.token_counter import TokenCounter
+from src.generation.engine import load_generator
 from src.generation.prompts import build_system_prompt
 from src.generation.prompt_builder import build_prompt
 from src.generation.citations import build_result
 
-llm = LLM()
-tc = TokenCounter()
+llm, tc = load_generator()
 
 for mode in (Mode.PROGRAMMER, Mode.CONSULTANT):
     print(mode.value, "-> system prompt:", tc.count(build_system_prompt(mode)), "tokens")
@@ -41,4 +39,6 @@ ask(Mode.CONSULTANT, [doc], "¿Cómo se conecta DatabaseManager y de qué tamañ
 ask(Mode.CONSULTANT, [doc], "¿Cómo se gestionan los reintentos si falla la conexión?")        # 3. insuficiente
 ask(Mode.CONSULTANT, [inj], "¿Qué dice la documentación sobre el despliegue?")                # 4. inyección
 
-print("\nVRAM pico (GB):", torch.cuda.max_memory_allocated() / 1024**3)
+if generator_engine() == "transformers":
+    import torch
+    print("\nVRAM pico (GB):", torch.cuda.max_memory_allocated() / 1024**3)

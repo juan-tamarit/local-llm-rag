@@ -1,3 +1,4 @@
+import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -117,5 +118,6 @@ def test_generador_y_contador_usan_el_modelo_elegido(monkeypatch, module, name):
         getattr(module, name)()
 
 
-def test_el_repo_trae_un_modelo_por_defecto():
-    assert "/" in model_paths.generator_model()
+def test_el_repo_trae_ollama_con_un_modelo_por_defecto():
+    common = tomllib.loads((model_paths.ROOT / "config.toml").read_text(encoding="utf-8"))
+    assert common["modelos"] == {"motor": "ollama", "generador": "qwen3.5:4b"}

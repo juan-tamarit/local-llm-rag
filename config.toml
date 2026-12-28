@@ -1,7 +1,11 @@
 # Configuración común. Para cambiar algo solo en tu ordenador, crea config.local.toml
-# con la misma estructura: manda sobre este archivo y git lo ignora.
+# con la misma estructura: manda sobre este archivo y git lo ignora. Cada ajuste que
+# no pongas allí se toma de aquí.
 
 [modelos]
-# Cualquier modelo de chat de Hugging Face, como "organización/modelo".
-# Si no está en models/, se descarga la primera vez que se usa.
-generador = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
+# "ollama" (con o sin gráfica) o "transformers" (necesita gráfica NVIDIA).
+motor = "ollama"
+# Nombre del modelo en ese motor. Con Ollama, uno ya descargado, como "qwen3.5:4b".
+# Con Transformers, "organización/modelo" de Hugging Face; si no está en models/,
+# se descarga la primera vez que se usa.
+generador = "qwen3.5:4b"

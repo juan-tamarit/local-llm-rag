@@ -10,8 +10,25 @@ MODELS_DIR = ROOT / "models"
 IGNORED_FILES = ["*.onnx", "onnx/*", "openvino/*", "*.msgpack", "*.h5", "*.ot"]
 
 
+ENGINES = ("ollama", "transformers")
+
+
+def generator_engine() -> str:
+    """Motor que ejecuta el generador."""
+    engine = _model_setting("motor")
+    if engine not in ENGINES:
+        admitted = " o ".join(f'"{name}"' for name in ENGINES)
+        raise ValueError(f"Motor desconocido: '{engine}'. `motor` debe ser {admitted}.")
+    return engine
+
+
 def generator_model() -> str:
-    """Modelo generador elegido: config.local.toml manda sobre config.toml."""
+    """Nombre del modelo generador en el motor elegido."""
+    return _model_setting("generador")
+
+
+def _model_setting(key: str) -> str:
+    """Un ajuste de [modelos]: config.local.toml manda sobre config.toml."""
     for filename in ("config.local.toml", "config.toml"):
         path = ROOT / filename
         if not path.is_file():
@@ -20,12 +37,12 @@ def generator_model() -> str:
             config = tomllib.loads(path.read_text(encoding="utf-8-sig"))
         except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
             raise ValueError(f"{filename} no se puede leer (guárdalo en UTF-8): {exc}") from exc
-        if "generador" in config:
-            raise ValueError(f"{filename}: `generador` debe ir debajo de una línea [modelos].")
-        model_name = config.get("modelos", {}).get("generador")
-        if model_name:
-            return model_name
-    raise ValueError("Falta el modelo: indica `generador` en la sección [modelos] de config.toml.")
+        if key in config:
+            raise ValueError(f"{filename}: `{key}` debe ir debajo de una línea [modelos].")
+        value = config.get("modelos", {}).get(key)
+        if value:
+            return value
+    raise ValueError(f"Falta un ajuste: indica `{key}` en la sección [modelos] de config.toml.")
 
 
 def local_model_path(model_name: str) -> str:
