@@ -1,0 +1,140 @@
+"""Pone el índice al día con la carpeta de documentos procesando solo las diferencias.
+
+Cada fragmento guarda la huella de su archivo, la versión del troceado y cuántos fragmentos
+tiene su documento. Si algo no coincide (cambio, corte a medias o índice antiguo), el
+documento se vuelve a procesar. Quien mantenga un BM25Index en memoria debe llamar a
+refresh() después.
+"""
+import hashlib
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Dict, List, Tuple, Union
+
+from src.embeddings.embedder import MAX_SEQ_LENGTH
+from src.embeddings.vector_store import VectorStore
+from src.ingestion.base import document_id_from_source
+from src.ingestion.factory import build_default_pipeline
+from src.processing.code_splitter import CODE_EXTENSIONS, CodeSplitter
+from src.processing.text_splitter import RecursiveTextSplitter
+
+logger = logging.getLogger(__name__)
+
+# Además de las ocultas (.git, .venv, cachés) y los entornos virtuales (tienen pyvenv.cfg).
+IGNORED_DIRS = {"node_modules", "__pycache__", "site-packages", "venv"}
+
+
+class EmptyLibraryError(Exception):
+    """La carpeta no existe o no tiene documentos: seguir vaciaría el índice."""
+
+
+@dataclass
+class SyncReport:
+    """Qué ha pasado con cada documento, identificado por su ruta relativa."""
+
+    added: List[str] = field(default_factory=list)
+    updated: List[str] = field(default_factory=list)
+    removed: List[str] = field(default_factory=list)
+    unchanged: List[str] = field(default_factory=list)
+    empty: List[str] = field(default_factory=list)  # sin texto que indexar
+    failed: List[Tuple[str, str]] = field(default_factory=list)  # (ruta, motivo)
+    chunks: int = 0
+    truncated: int = 0
+    embed_seconds: float = 0.0
+
+
+def index_version(model_name: str) -> str:
+    """Cambia cuando cambia el modelo o el código que lee, trocea o embebe los documentos."""
+    src = Path(__file__).parent
+    code = [*src.glob("ingestion/*.py"), *src.glob("processing/*.py"), src / "embeddings" / "embedder.py"]
+    digest = hashlib.sha256(model_name.encode())
+    for path in sorted(code):
+        digest.update(path.read_text(encoding="utf-8").encode())
+    return digest.hexdigest()[:16]
+
+
+def _find_documents(root: Path, extensions) -> Tuple[Dict[str, Path], List[Tuple[str, str]]]:
+    """Documentos con lector (por ruta relativa) y carpetas que no se han podido recorrer."""
+    files: Dict[str, Path] = {}
+    unreadable: List[Tuple[str, str]] = []
+
+    def on_error(error: OSError) -> None:
+        unreadable.append((Path(error.filename).relative_to(root).as_posix(), str(error)))
+
+    for folder, dirs, names in os.walk(root, onerror=on_error):
+        dirs[:] = [
+            d for d in dirs
+            if not d.startswith(".") and d not in IGNORED_DIRS
+            and not os.path.isfile(os.path.join(folder, d, "pyvenv.cfg"))
+        ]
+        for name in names:
+            path = Path(folder, name)
+            if path.suffix.lower() in extensions:
+                files[path.relative_to(root).as_posix()] = path
+    return dict(sorted(files.items())), unreadable
+
+
+def sync_library(
+    docs_dir: Union[str, Path], store: VectorStore, embedder, prune: bool = False
+) -> SyncReport:
+    """Indexa lo nuevo y lo cambiado de `docs_dir` y borra del índice lo que ya no está.
+
+    Con `prune` se admite que la carpeta falte o esté vacía, y el índice se vacía.
+
+    Raises:
+        EmptyLibraryError: si no hay documentos y no se ha pedido `prune`.
+    """
+    root = Path(docs_dir).resolve()
+    pipeline = build_default_pipeline(base_dir=root)
+    files, unreadable_dirs = _find_documents(root, pipeline.readers) if root.is_dir() else ({}, [])
+    if not files and not prune:
+        raise EmptyLibraryError(f"No existe o no tiene documentos admitidos: {root}")
+
+    splitters = {True: CodeSplitter(), False: RecursiveTextSplitter()}
+    version = index_version(embedder.model_name)
+    indexed = store.list_documents()
+    report = SyncReport(failed=list(unreadable_dirs))
+
+    for source, path in files.items():
+        document_id = document_id_from_source(source)
+        previous = indexed.pop(document_id, None)
+        # Un corte deja menos fragmentos de los anotados; los índices antiguos no anotan nada.
+        partial = previous is not None and previous["document_chunks"] not in (None, previous["chunks"])
+        try:
+            stamp = {"content_hash": hashlib.sha256(path.read_bytes()).hexdigest(), "index_version": version}
+            if previous and not partial and all(previous[key] == value for key, value in stamp.items()):
+                report.unchanged.append(source)
+                continue
+            doc = pipeline.ingest_file(path)
+            chunks = splitters[path.suffix.lower() in CODE_EXTENSIONS].chunk(doc)
+        except Exception as exc:
+            report.failed.append((source, str(exc)))
+            if partial:
+                store.delete_by_document(document_id)
+            continue
+
+        if chunks:
+            texts = [c.content for c in chunks]
+            report.truncated += sum(embedder.count_tokens(t) > MAX_SEQ_LENGTH for t in texts)
+            start = time.perf_counter()
+            vectors = embedder.embed_passages(texts)
+            report.embed_seconds += time.perf_counter() - start
+        if previous:
+            store.delete_by_document(document_id)
+        if not chunks:
+            report.empty.append(source)
+            continue
+        store.add_chunks(chunks, vectors, {**stamp, "document_chunks": len(chunks)})
+        report.chunks += len(chunks)
+        (report.updated if previous else report.added).append(source)
+        logger.info("%s -> %d chunks", source, len(chunks))
+
+    # Lo que queda en `indexed` no está en la carpeta, salvo lo que no se ha podido recorrer.
+    hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable_dirs)  # "." es la raíz
+    for document_id, document in sorted(indexed.items(), key=lambda item: item[1]["source"]):
+        if not document["source"].startswith(hidden):
+            store.delete_by_document(document_id)
+            report.removed.append(document["source"])
+    return report

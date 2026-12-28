@@ -12,6 +12,9 @@ from src.ingestion.base import ExtractedDocument
 from src.processing.base import BaseChunker, Chunk, ChunkMetadata
 
 
+CODE_EXTENSIONS = {".py"}  # la gramática cargada solo cubre Python
+
+
 class CodeSplitter(BaseChunker):
     """Fragmentador de código fuente basado en AST (Árbol de Sintaxis Abstracta) con Tree-sitter."""
 

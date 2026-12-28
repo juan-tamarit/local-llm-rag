@@ -77,13 +77,19 @@ class VectorStore:
                 f"y se esperaba {self.vector_size}. ¿Cambió el modelo de embeddings?"
             )
 
-    def add_chunks(self, chunks: List[Any], embeddings: List[List[float]], batch_size: int = 128) -> None:
+    def add_chunks(
+        self,
+        chunks: List[Any],
+        embeddings: List[List[float]],
+        extra_payload: Optional[Dict[str, Any]] = None,
+        batch_size: int = 128,
+    ) -> None:
         if len(chunks) != len(embeddings):
             raise ValueError("El número de chunks y de embeddings debe coincidir.")
 
         points = []
         for chunk, vector in zip(chunks, embeddings):
-            payload = chunk_to_payload(chunk)
+            payload = {**chunk_to_payload(chunk), **(extra_payload or {})}
             points.append(
                 models.PointStruct(id=_point_id(payload["chunk_id"]), vector=vector, payload=payload)
             )
@@ -152,6 +158,19 @@ class VectorStore:
                 yield {"id": p.id, "payload": p.payload}
             if offset is None:
                 break
+
+    def list_documents(self) -> Dict[str, Dict[str, Any]]:
+        """Documentos indexados por `document_id`: ruta, fragmentos guardados y marcas de la ingesta."""
+        documents: Dict[str, Dict[str, Any]] = {}
+        for point in self.scroll_all():
+            payload = point["payload"]
+            document = documents.setdefault(payload["document_id"], {
+                "source": payload["source"],
+                "chunks": 0,
+                **{key: payload.get(key) for key in ("content_hash", "index_version", "document_chunks")},
+            })
+            document["chunks"] += 1
+        return documents
 
     def count(self) -> int:
         return self.client.count(collection_name=self.collection_name, exact=True).count
