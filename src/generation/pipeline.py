@@ -1,20 +1,24 @@
 # src/generation/pipeline.py
 from __future__ import annotations
-from typing import Iterator
+from typing import TYPE_CHECKING, Iterator
 
 from src.retrieval.hybrid import HybridRetriever
 from .base import Exchange, GenerationConfig, GenerationResult, Mode
 from .citations import build_result
-from .llm import LLM
 from .prompt_builder import build_prompt
 from .prompts import build_system_prompt
-from .token_counter import TokenCounter
+
+if TYPE_CHECKING:  # importarlos de verdad cargaría torch aunque el motor sea Ollama
+    from .llm import LLM
+    from .ollama import EstimatedTokenCounter, OllamaLLM
+    from .token_counter import TokenCounter
 
 
 class RAGGenerator:
     """Consulta -> retrieval -> prompt -> LLM -> respuesta con referencias validadas."""
 
-    def __init__(self, retriever: HybridRetriever, llm: LLM, counter: TokenCounter,
+    def __init__(self, retriever: HybridRetriever, llm: LLM | OllamaLLM,
+                 counter: TokenCounter | EstimatedTokenCounter,
                  config: GenerationConfig = GenerationConfig()):
         self.retriever = retriever
         self.llm = llm

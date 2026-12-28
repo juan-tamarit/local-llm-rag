@@ -3,8 +3,7 @@ import logging
 from src.embeddings.embedder import Embedder
 from src.embeddings.vector_store import VectorStore
 from src.retrieval.hybrid import HybridRetriever
-from src.generation.llm import LLM
-from src.generation.token_counter import TokenCounter
+from src.generation.engine import load_generator
 from src.generation.pipeline import RAGGenerator
 from src.generation.base import Mode
 
@@ -14,7 +13,7 @@ store = VectorStore()
 try:
     embedder = Embedder()
     retriever = HybridRetriever(embedder=embedder, vector_store=store)
-    gen = RAGGenerator(retriever, LLM(), TokenCounter())
+    gen = RAGGenerator(retriever, *load_generator())
     preguntas = [
     "¿Qué hace HybridRetriever?",                                   # código
     "¿Cómo se calcula la fusión RRF y qué valor tiene k?",           # código + docs

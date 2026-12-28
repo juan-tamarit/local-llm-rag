@@ -71,21 +71,38 @@ cd local-llm-rag
 uv sync
 ```
 
-Los modelos se guardan en `models/`, dentro del repositorio. Si falta alguno,
-se descarga la primera vez que se usa; después ya no hace falta conexión. Para
-descargarlos por adelantado: `uv run python -m scripts.download_models`.
+Las respuestas las genera por defecto [Ollama](https://ollama.com), con o sin
+gráfica. Instálalo, déjalo abierto y descarga el modelo:
+
+``` bash
+ollama pull qwen3.5:4b
+```
+
+El modelo de embeddings se guarda en `models/`, dentro del repositorio, y se
+descarga la primera vez que se usa; después ya no hace falta conexión. Para
+descargar por adelantado lo que vaya en `models/`:
+`uv run python -m scripts.download_models`.
 
 Para usar otro modelo, crea `config.local.toml` en la raíz. Solo afecta a tu
-ordenador:
+ordenador, y cada ajuste que no pongas se toma de `config.toml`:
 
 ``` toml
 [modelos]
-generador = "Qwen/Qwen2.5-Coder-3B-Instruct"
+generador = "qwen2.5-coder:3b"
 ```
 
-Sirven los modelos de chat de Hugging Face compatibles con Transformers cuya
-plantilla admita mensajes de sistema, como los Qwen. El generador necesita una
-gráfica NVIDIA con memoria suficiente.
+El generador también puede ejecutarse con Transformers, que necesita una gráfica
+NVIDIA con memoria suficiente. Cambia a la vez el motor y el modelo, porque cada
+motor nombra los modelos a su manera:
+
+``` toml
+[modelos]
+motor = "transformers"
+generador = "Qwen/Qwen2.5-Coder-1.5B-Instruct"
+```
+
+Con Transformers sirven los modelos de chat de Hugging Face cuya plantilla admita
+mensajes de sistema, como los Qwen. Se descargan en `models/`.
 
 Pruebas: `uv run python -m pytest -q`. La primera vez descargan el modelo de
 embeddings (unos 920 MB).
