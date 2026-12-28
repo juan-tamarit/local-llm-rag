@@ -1,12 +1,23 @@
 import logging
 from typing import List, Union
 
+import torch
 from sentence_transformers import SentenceTransformer
 from src.model_paths import local_model_path
 
 logger = logging.getLogger(__name__)
 
 MAX_SEQ_LENGTH = 512  # límite real de multilingual-e5-small
+
+
+def _disable_cuda_capture_query() -> None:
+    """Evita que transformers cierre el proceso en equipos sin NVIDIA.
+
+    Con PyTorch para CUDA en Windows y sin gráfica, esta consulta provoca una violación
+    de acceso, que no se puede capturar. Sin CUDA la respuesta correcta es siempre False.
+    """
+    if not torch.cuda.is_available():
+        torch.cuda.is_current_stream_capturing = lambda: False
 
 
 class Embedder:
@@ -22,6 +33,7 @@ class Embedder:
         self.device = device
         self.batch_size = batch_size
 
+        _disable_cuda_capture_query()
         logger.info("Cargando '%s' en '%s'...", model_name, device)
         self.model = SentenceTransformer(
             local_model_path(model_name), device=device, local_files_only=True
