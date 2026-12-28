@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 .venv/
 models/
+config.local.toml
 # Corpus de usuario (no versionar)
 data/documents/*
 !data/documents/.gitkeep

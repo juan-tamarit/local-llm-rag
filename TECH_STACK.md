@@ -108,11 +108,12 @@ No se descarta para fases futuras. Se reconsiderará cuando existan flujos con e
 
 ### 2.5. Modelos locales (offline)
 
-El proyecto debe funcionar sin acceso a internet. Los modelos se descargan una sola vez, con `scripts/download_models.py`, a la carpeta `models/` (no se versiona), y se cargan siempre desde ahí con `local_files_only=True`.
+El proyecto debe funcionar sin acceso a internet. Cada modelo se descarga una sola vez a la carpeta `models/` del repositorio (no se versiona), la primera vez que se usa o por adelantado con `scripts/download_models.py`, y se carga siempre desde ahí con `local_files_only=True`.
 
-- Modelos descargados: `Qwen/Qwen2.5-Coder-1.5B-Instruct` y `intfloat/multilingual-e5-small`.
+- El generador se elige en `config.toml`; `config.local.toml` (no se versiona) manda sobre él en cada ordenador. El de embeddings es fijo, porque el índice depende de su dimensión y sus prefijos.
+- Modelos por defecto: `Qwen/Qwen2.5-Coder-1.5B-Instruct` y `intfloat/multilingual-e5-small`.
 - Se guardan los pesos originales (FP16 en el caso de Qwen), porque la cuantización NF4 se aplica al cargar el modelo.
-- `src/model_paths.py` (`local_model_path`) resuelve la ruta y falla con un mensaje claro si falta la carpeta.
+- `src/model_paths.py` (`local_model_path`) resuelve la ruta y descarga el modelo si falta. La descarga usa una carpeta `.parcial`, que solo recibe el nombre definitivo al completarse.
 - Cargan desde `models/` `LLM` (`src/generation/llm.py`), `TokenCounter` (`src/generation/token_counter.py`) y `Embedder` (`src/embeddings/embedder.py`).
 - Como medida adicional, se puede definir `HF_HUB_OFFLINE=1` en el entorno para impedir cualquier consulta a Hugging Face.
 
@@ -652,8 +653,8 @@ El flujo principal del sistema será:
 | Utilidades numéricas | NumPy |
 | Inferencia LLM | Hugging Face Transformers + Accelerate (streaming con `TextIteratorStreamer`) |
 | Presupuestos de tokens | Tokenizador de Qwen y plantilla de chat (`apply_chat_template`) |
-| Modelos locales | Carpeta `models/` (descarga única con `scripts/download_models.py`, carga con `local_files_only=True`) |
-| Modelo generativo | `Qwen/Qwen2.5-Coder-1.5B-Instruct` |
+| Modelos locales | Carpeta `models/` (descarga automática la primera vez, carga con `local_files_only=True`) |
+| Modelo generativo | `Qwen/Qwen2.5-Coder-1.5B-Instruct` por defecto, configurable en `config.toml` |
 | Cuantización LLM | bitsandbytes (NF4, 4 bits) |
 | Ingesta PDF | pymupdf |
 | Ingesta Office (`.docx`, `.pptx`) | python-docx + python-pptx |

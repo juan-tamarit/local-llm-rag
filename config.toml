@@ -1,0 +1,7 @@
+# Configuración común. Para cambiar algo solo en tu ordenador, crea config.local.toml
+# con la misma estructura: manda sobre este archivo y git lo ignora.
+
+[modelos]
+# Cualquier modelo de chat de Hugging Face, como "organización/modelo".
+# Si no está en models/, se descarga la primera vez que se usa.
+generador = "Qwen/Qwen2.5-Coder-1.5B-Instruct"

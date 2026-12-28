@@ -1,13 +1,13 @@
 # src/generation/token_counter.py
 from __future__ import annotations
 from transformers import AutoTokenizer
-from src.model_paths import local_model_path
+from src.model_paths import generator_model, local_model_path
 
 
 class TokenCounter:
-    def __init__(self, model_name: str = "Qwen/Qwen2.5-Coder-1.5B-Instruct"):
+    def __init__(self, model_name: str | None = None):
         self.tokenizer = AutoTokenizer.from_pretrained(
-            local_model_path(model_name), local_files_only=True
+            local_model_path(model_name or generator_model()), local_files_only=True
         )
 
     def count(self, text: str) -> int:
