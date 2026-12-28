@@ -73,6 +73,7 @@ local-llm-rag/
 │   ├── documents/               # Biblioteca de documentos fuente: una subcarpeta por fuente (p. ej. local-llm-rag/, manuales/)
 │   └── indexes/                 # Índices persistentes: qdrant_db/ (desarrollo) y eval_qdrant_db/ (evaluación)
 └── tests/
+    ├── test_embedder_sin_nvidia.py  # El Embedder no consulta la gráfica en equipos sin NVIDIA
     ├── test_model_paths.py      # Elección del modelo y descarga si falta (Hugging Face simulado)
     ├── test_ingestion.py        # Lectores, pipeline, rutas relativas, document_id estable y fábrica
     ├── test_processing.py       # Pruebas del módulo de procesamiento

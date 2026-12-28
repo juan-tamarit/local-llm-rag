@@ -1,4 +1,5 @@
 import logging
+import warnings
 from typing import List, Union
 
 import torch
@@ -16,7 +17,10 @@ def _disable_cuda_capture_query() -> None:
     Con PyTorch para CUDA en Windows y sin gráfica, esta consulta provoca una violación
     de acceso, que no se puede capturar. Sin CUDA la respuesta correcta es siempre False.
     """
-    if not torch.cuda.is_available():
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # PyTorch avisa de que no hay gráfica: aquí es lo esperado
+        has_cuda = torch.cuda.is_available()
+    if not has_cuda:
         torch.cuda.is_current_stream_capturing = lambda: False
 
 
