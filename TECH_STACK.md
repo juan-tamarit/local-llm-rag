@@ -69,7 +69,7 @@ El índice de PyTorch (`cu130`) se declara con `explicit = true` en `pyproject.t
 
 El generador es intercambiable y se elige con `motor` y `generador` en `config.toml`:
 
-- **Ollama (por defecto), `qwen3.5:4b`:** funciona con o sin gráfica. Se usa su API local (`/api/chat`) con la librería estándar, sin razonamiento previo (`think: false`) y con el contexto y la respuesta limitados (`num_ctx`, `num_predict`). Como no permite contar tokens por adelantado, los presupuestos usan una estimación por exceso (en torno al doble en texto corriente), así que cabe menos contexto que con un contador exacto.
+- **Ollama (por defecto), `qwen3.5:4b`:** funciona con o sin gráfica. Se usa su API local (`/api/chat`) con la librería estándar, sin razonamiento previo (`think: false`) y con el contexto y la respuesta limitados (`num_ctx`, `num_predict`). Como no permite contar tokens por adelantado, los presupuestos usan una estimación por exceso: entre 1,1 y 2,1 veces lo real (mediana 1,45) en los documentos y el código de este repositorio, medida con el tokenizador de Qwen2.5. Si aun así un prompt no cabe, Ollama lo rechaza (`truncate: false`) en vez de recortarlo sin avisar.
 - **Transformers (alternativa):** el modelo que se describe a continuación.
 
 **Qwen/Qwen2.5-Coder-1.5B-Instruct**

@@ -61,6 +61,7 @@ def test_envia_el_modelo_y_los_limites(server):
     path, body = server.requests[0]
     assert path == "/api/chat"
     assert body == {"model": "modelo:1b", "messages": MESSAGES, "stream": True, "think": False,
+                    "truncate": False,
                     "options": {"num_ctx": 2048, "num_predict": 64, "temperature": 0.2}}
 
 
@@ -81,6 +82,7 @@ def test_una_respuesta_interrumpida_es_un_error(server, lines, message):
 @pytest.mark.parametrize("status, error, message", [
     (404, "model 'modelo:1b' not found", "ollama pull modelo:1b"),
     (500, "no cabe en memoria", "no cabe en memoria"),
+    (400, "request (900 tokens) exceeds the available context size (256 tokens)", "no caben"),
 ])
 def test_un_rechazo_de_ollama_se_explica(server, status, error, message):
     server.status, server.lines = status, [{"error": error}]
@@ -95,16 +97,21 @@ def test_con_ollama_cerrado_dice_que_hay_que_abrirlo():
         OllamaLLM("modelo:1b", url=f"http://127.0.0.1:{port}").generate(MESSAGES)
 
 
-@pytest.mark.parametrize("text, at_least", [
+@pytest.mark.parametrize("text, real", [       # real: contado con el tokenizador de Qwen2.5
     ("", 0),
-    ("La configuración común se versiona.", 12),
-    ("31415926535", 11),                         # Qwen separa cada dígito
-    ("x[i]+=(a!=b);", 13),                       # cada símbolo puede ser un token
-    ("aGVsbG8gV29ybGQ=", 12),                    # base64: las mayúsculas van sueltas
-    ("ñá€", 7),                                  # nunca más tokens que bytes
+    ("La configuración común se versiona.", 8),
+    ("def cargar_modelo(nombre: str) -> None:\n    return BASE_URL", 15),
+    ("31415926535", 11),
+    ("x[i]+=(a!=b);", 8),
+    ("ñá€", 3),
+    ("数据库连接", 2),
 ])
-def test_la_estimacion_de_tokens_peca_por_exceso(text, at_least):
-    assert EstimatedTokenCounter().count(text) >= at_least
+def test_la_estimacion_de_tokens_no_se_queda_corta(text, real):
+    assert EstimatedTokenCounter().count(text) >= real
+
+
+def test_la_estimacion_no_desperdicia_la_mitad_del_contexto():
+    assert EstimatedTokenCounter().count("La configuración común se versiona.") < 2 * 8
 
 
 def test_la_estimacion_del_prompt_cuenta_la_plantilla_de_chat():

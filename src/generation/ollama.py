@@ -1,6 +1,7 @@
 """Generación con un modelo servido por Ollama. No importa torch ni transformers."""
 from __future__ import annotations
 import json
+import math
 import re
 import urllib.request
 from http.client import HTTPException
@@ -36,6 +37,8 @@ class OllamaLLM:
             "messages": messages,
             "stream": True,
             "think": False,
+            # Sin esto, Ollama recorta el prompt que no cabe y no lo dice.
+            "truncate": False,
             "options": {"num_ctx": self.num_ctx, "num_predict": max_new_tokens,
                         "temperature": temperature},
         }
@@ -70,13 +73,16 @@ class OllamaLLM:
         if exc.code == 404 and "not found" in detail:
             return (f"El modelo '{self.model_name}' no está descargado en Ollama. "
                     f"Descárgalo con: ollama pull {self.model_name}")
+        if "context size" in detail:
+            return (f"La pregunta y su contexto no caben en el límite de {self.num_ctx} tokens. "
+                    f"Acorta la pregunta. Detalle: {detail}")
         return f"Ollama rechazó la petición ({exc.code}): {detail}"
 
 
-# Trozos que se cuentan como un token como mínimo: parejas de minúsculas, cada mayúscula
-# (ambas con su espacio delante, que Qwen une a la palabra), tramos de espacios y cada
-# dígito o símbolo suelto.
-_PIECES = re.compile(r" ?(?:[a-z]{1,2}|[A-Z])|\s+|.", re.DOTALL)
+# Palabras (con el espacio que Qwen les une delante), tramos de espacios y símbolos sueltos.
+_LETTERS = "a-zA-ZáéíóúüñÁÉÍÓÚÜÑ"
+_PIECES = re.compile(rf" ?(?P<word>[{_LETTERS}]+)|\s+|.", re.DOTALL)
+_SUBWORDS = re.compile(r"[A-ZÁÉÍÓÚÜÑ]?[a-záéíóúüñ]+|[A-ZÁÉÍÓÚÜÑ]+")
 # Marcas de rol que la plantilla de chat añade a cada mensaje y al arranque de la respuesta.
 TEMPLATE_TOKENS = 10
 
@@ -84,11 +90,24 @@ TEMPLATE_TOKENS = 10
 class EstimatedTokenCounter:
     """Ollama no permite contar tokens antes de generar: se estiman por exceso."""
 
-    # ponytail: heurística (del orden del doble de lo real en texto corriente, así que
-    # cabe menos contexto); un contador exacto exigiría el tokenizador de cada modelo.
+    # ponytail: heurística medida con el tokenizador de Qwen2.5 sobre los documentos y el
+    # código de este repo: entre 1,1 y 2,1 veces lo real. Con palabras al azar se queda corta;
+    # ahí Ollama rechaza el prompt si no cabe. Lo exacto exigiría el tokenizador de cada modelo.
     def count(self, text: str) -> int:
-        # Fuera de ASCII se cuentan bytes: ningún token ocupa menos de uno.
-        return sum(1 if p.isascii() else len(p.encode()) for p in _PIECES.findall(text))
+        total = 0
+        for piece in _PIECES.finditer(text):
+            if word := piece["word"]:
+                total += sum(self._subword(w) for w in _SUBWORDS.findall(word))
+            else:
+                # Fuera de ASCII se cuentan bytes: ningún token ocupa menos de uno.
+                total += 1 if piece[0].isascii() else len(piece[0].encode())
+        return total
+
+    @staticmethod
+    def _subword(word: str) -> int:
+        # Las siglas y las palabras larguísimas se parten en trozos más pequeños.
+        letters_per_token = 2 if word.isupper() or len(word) > 14 else 4
+        return math.ceil(len(word) / letters_per_token)
 
     def count_messages(self, messages: list[dict]) -> int:
         return TEMPLATE_TOKENS + sum(
