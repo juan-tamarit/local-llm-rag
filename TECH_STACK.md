@@ -67,9 +67,14 @@ El índice de PyTorch (`cu130`) se declara con `explicit = true` en `pyproject.t
 
 ### 2.3. Modelo generativo
 
+El generador es intercambiable y se elige con `motor` y `generador` en `config.toml`:
+
+- **Ollama (por defecto), `qwen3.5:4b`:** funciona con o sin gráfica. Se usa su API local (`/api/chat`) con la librería estándar, sin razonamiento previo (`think: false`) y con el contexto y la respuesta limitados (`num_ctx`, `num_predict`). Como no permite contar tokens por adelantado, los presupuestos usan una estimación por exceso (en torno al doble en texto corriente), así que cabe menos contexto que con un contador exacto.
+- **Transformers (alternativa):** el modelo que se describe a continuación.
+
 **Qwen/Qwen2.5-Coder-1.5B-Instruct**
 
-Se utilizará como modelo generativo inicial del asistente, por su especialización en programación y su tamaño, adecuado como punto de partida para el hardware disponible.
+Fue el modelo generativo inicial del asistente y es el que se usa con Transformers, por su especialización en programación y su tamaño, adecuado como punto de partida para el hardware disponible.
 
 Configuración inicial prevista:
 
@@ -110,8 +115,8 @@ No se descarta para fases futuras. Se reconsiderará cuando existan flujos con e
 
 El proyecto debe funcionar sin acceso a internet. Cada modelo se descarga una sola vez a la carpeta `models/` del repositorio (no se versiona), la primera vez que se usa o por adelantado con `scripts/download_models.py`, y se carga siempre desde ahí con `local_files_only=True`.
 
-- El generador se elige en `config.toml`; `config.local.toml` (no se versiona) manda sobre él en cada ordenador. El de embeddings es fijo, porque el índice depende de su dimensión y sus prefijos.
-- Modelos por defecto: `Qwen/Qwen2.5-Coder-1.5B-Instruct` y `intfloat/multilingual-e5-small`.
+- El motor y el modelo del generador se eligen en `config.toml`; `config.local.toml` (no se versiona) manda sobre él, ajuste por ajuste, en cada ordenador. Los modelos de Ollama los guarda Ollama, no `models/`. El de embeddings es fijo, porque el índice depende de su dimensión y sus prefijos.
+- Modelos por defecto: `qwen3.5:4b` (Ollama) e `intfloat/multilingual-e5-small`.
 - Se guardan los pesos originales (FP16 en el caso de Qwen), porque la cuantización NF4 se aplica al cargar el modelo.
 - `src/model_paths.py` (`local_model_path`) resuelve la ruta y descarga el modelo si falta. La descarga usa una carpeta `.parcial`, que solo recibe el nombre definitivo al completarse.
 - Cargan desde `models/` `LLM` (`src/generation/llm.py`), `TokenCounter` (`src/generation/token_counter.py`) y `Embedder` (`src/embeddings/embedder.py`).
@@ -651,10 +656,10 @@ El flujo principal del sistema será:
 | Aceleración GPU | CUDA (runtime cu130 validado) |
 | Cuantización | bitsandbytes (NF4, 4 bits) |
 | Utilidades numéricas | NumPy |
-| Inferencia LLM | Hugging Face Transformers + Accelerate (streaming con `TextIteratorStreamer`) |
-| Presupuestos de tokens | Tokenizador de Qwen y plantilla de chat (`apply_chat_template`) |
+| Inferencia LLM | Ollama (API local) o Hugging Face Transformers + Accelerate (streaming con `TextIteratorStreamer`) |
+| Presupuestos de tokens | Con Transformers, tokenizador del modelo y plantilla de chat; con Ollama, estimación por exceso |
 | Modelos locales | Carpeta `models/` (descarga automática la primera vez, carga con `local_files_only=True`) |
-| Modelo generativo | `Qwen/Qwen2.5-Coder-1.5B-Instruct` por defecto, configurable en `config.toml` |
+| Modelo generativo | Ollama con `qwen3.5:4b` por defecto; Transformers como alternativa (`config.toml`) |
 | Cuantización LLM | bitsandbytes (NF4, 4 bits) |
 | Ingesta PDF | pymupdf |
 | Ingesta Office (`.docx`, `.pptx`) | python-docx + python-pptx |

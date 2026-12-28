@@ -25,12 +25,12 @@ local-llm-rag/
 │   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
 │   ├── run_eval.py              # Evaluación de recuperación (semántica, léxica, híbrida) -> JSON en tests/eval/results/
 │   ├── inspect_eval.py          # Detalle por consulta de un resultado de evaluación (pendiente de validar con datos reales)
-│   ├── smoke_llm.py             # Prueba de humo del generador y del prompt (requiere GPU)
+│   ├── smoke_llm.py             # Prueba de humo del generador y del prompt, con el motor configurado
 │   └── smoke_pipeline.py        # Prueba de humo de RAGGenerator con el índice real
-├── config.toml                  # Modelo generador por defecto (config.local.toml lo cambia en cada ordenador)
+├── config.toml                  # Motor y modelo generador por defecto (config.local.toml los cambia en cada ordenador)
 ├── models/                      # Modelos descargados para uso offline (no versionar)
 ├── src/
-│   ├── model_paths.py           # generator_model(): modelo elegido; local_model_path(): su carpeta en models/, descargándolo si falta
+│   ├── model_paths.py           # generator_engine() y generator_model(): motor y modelo elegidos; local_model_path(): su carpeta en models/, descargándolo si falta
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
 │   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
 │   │   ├── pipeline.py          # IngestionPipeline: extensión -> lector; con base_dir normaliza source y document_id (rutas relativas)
@@ -55,13 +55,15 @@ local-llm-rag/
 │   │   └── hybrid.py            # HybridRetriever: search_semantic / search_lexical / search_hybrid
 │   ├── generation/              # Prompt, contexto e inferencia del LLM (implementado)
 │   │   ├── base.py              # Mode, GenerationConfig, ContextChunk, Exchange, PromptParts, GenerationResult
-│   │   ├── token_counter.py     # TokenCounter: tokens con el tokenizador de Qwen y la plantilla de chat
+│   │   ├── token_counter.py     # TokenCounter (Transformers): tokens con el tokenizador del modelo y su plantilla de chat
 │   │   ├── language.py          # detect_language(): heurística ES/EN sin dependencias
 │   │   ├── prompts.py           # System prompt común + bloques PROGRAMMER / CONSULTANT
 │   │   ├── context_builder.py   # RetrievalResult -> fragmentos [S1..Sn]; sanitize() de delimitadores e inyecciones
 │   │   ├── history.py           # Selección de intercambios por tokens (más recientes primero)
 │   │   ├── prompt_builder.py    # Ensamblado del prompt dentro del presupuesto global de 4.096 tokens
-│   │   ├── llm.py               # LLM: Qwen2.5-Coder-1.5B en NF4/FP16, generate() y generate_stream()
+│   │   ├── llm.py               # LLM (Transformers): modelo en NF4/FP16 en GPU, generate() y generate_stream()
+│   │   ├── ollama.py            # OllamaLLM (misma interfaz) y EstimatedTokenCounter (estimación por exceso)
+│   │   ├── engine.py            # load_generator(): (llm, counter) del motor configurado
 │   │   ├── citations.py         # Extracción y validación estructural de referencias [S#]
 │   │   └── pipeline.py          # RAGGenerator: consulta -> retrieval -> prompt -> LLM -> respuesta validada
 │   ├── api/                     # API FastAPI (pendiente)
@@ -141,9 +143,9 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 
 - `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`, `max_history_tokens=500`, `max_new_tokens=512`).
 - `ContextChunk` y `Exchange` (`src/generation/base.py`): `ContextChunk` es el fragmento formateado como `[DOCUMENT S#]` con su referencia temporal (`ref`), el `chunk_id` persistente, el texto, los tokens, `source` y las líneas; el mapa `S# -> chunk_id` vive en la lista de `ContextChunk` de cada respuesta. `Exchange` es un par pregunta/respuesta del historial.
-- `PromptParts` (`src/generation/base.py`): mensajes en formato chat (`system` / `user` / `assistant`), fragmentos y historial finalmente incluidos, tokens reales del prompt (medidos con la plantilla de chat de Qwen) y reserva para la respuesta. `build_prompt` lo construye respetando el presupuesto global: recorta primero el contexto RAG, después el historial, y nunca el system prompt ni la pregunta.
+- `PromptParts` (`src/generation/base.py`): mensajes en formato chat (`system` / `user` / `assistant`), fragmentos y historial finalmente incluidos, tokens del prompt (exactos con Transformers, estimados por exceso con Ollama) y reserva para la respuesta. `build_prompt` lo construye respetando el presupuesto global: recorta primero el contexto RAG, después el historial, y nunca el system prompt ni la pregunta.
 - `GenerationResult` (`src/generation/base.py`): `answer`, `cited_refs` (válidas), `invalid_refs`, `sources` (referencia, `chunk_id`, `source` y líneas de los fragmentos realmente citados), `context_chunks` y `uncited` (había contexto pero la respuesta no cita ningún fragmento válido).
-- `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite `("token", str)` y al final `("done", GenerationResult)`, pensado para SSE en la Fase 7. Recibe `HybridRetriever`, `LLM` y `TokenCounter` ya construidos, sin conocer FastAPI ni el frontend.
+- `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite `("token", str)` y al final `("done", GenerationResult)`, pensado para SSE en la Fase 7. Recibe `HybridRetriever` y el generador con su contador (`load_generator()`) ya construidos, sin conocer FastAPI ni el frontend.
 - La validación de referencias es solo estructural (el identificador citado existe entre los fragmentos proporcionados); la correspondencia semántica entre afirmación y fuente se evalúa en la Fase 6.
 
 - Dataset de evaluación (`tests/eval/dataset_v1.json`, `src/evaluation/dataset.py`): cada pregunta tiene `id`, `query`, `lang`, `category`, `answerable` (`yes` / `partial` / `no`), `expected_answer` y `relevant`, una lista de anclas `[source, start_line, end_line, chunk_prefix, grade]` con grados 0-3. Las anclas se resuelven a `chunk_id` contra `chunks_dump.jsonl`; si el prefijo no coincide (cambio de corpus o de chunking) se detecta como deriva. `resolve_relevance` devuelve `{query_id: {chunk_id: grado}}`, el formato que consume `metrics.py`.

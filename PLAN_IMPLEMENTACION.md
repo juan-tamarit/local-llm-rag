@@ -163,9 +163,11 @@ Decisión de arquitectura definitiva:
   - `src/generation/history.py`: `select_history`. Intercambios completos, de más reciente a más antiguo; se detiene en el primero que no cabe.
   - `src/generation/prompt_builder.py`: `build_prompt`. Ajusta el prompt al presupuesto global con la plantilla real. Sin fragmentos añade un marcador y una nota de "sin documentos"; con fragmentos añade un recordatorio final con el idioma.
   - `src/generation/llm.py`: `LLM`, con `generate()` y `generate_stream()` (hilo y `TextIteratorStreamer`). Determinista por defecto (`temperature=0.0`).
+  - `src/generation/ollama.py`: `OllamaLLM`, con la misma interfaz que `LLM`, y `EstimatedTokenCounter`. Es el motor por defecto (`qwen3.5:4b`), añadido después de la Fase 5.
+  - `src/generation/engine.py`: `load_generator()`, generador y contador del motor elegido.
   - `src/generation/citations.py`: `extract_refs` (admite `[S1]`, `[S1][S2]` y `[S1, S2]`) y `build_result`, que separa referencias válidas e inválidas y marca `uncited`.
   - `src/generation/pipeline.py`: `RAGGenerator` con `answer()` y `answer_stream()`.
-  - `src/model_paths.py`: `generator_model()`, modelo elegido en `config.toml` o `config.local.toml`; `local_model_path()`, resuelve su carpeta en `models/` y lo descarga si falta.
+  - `src/model_paths.py`: `generator_engine()` y `generator_model()`, motor y modelo elegidos en `config.toml` o `config.local.toml`; `local_model_path()`, resuelve su carpeta en `models/` y lo descarga si falta.
   - `scripts/download_models.py`, `scripts/ingest.py`, `scripts/smoke_llm.py` y `scripts/smoke_pipeline.py`.
   - `tests/test_generation.py`: pruebas de la lógica pura, sin GPU (contexto, historial, prompt, citas, saneamiento, marca `uncited`, system prompt, idioma).
 * **Parámetros por defecto (`GenerationConfig`):** contexto global 4.096 tokens, RAG 2.500, máximo 5 fragmentos, historial 500 y reserva para la respuesta 512. Todos son experimentales y se ajustarán en la Fase 6.
