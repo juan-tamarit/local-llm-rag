@@ -119,8 +119,8 @@ ejecución, la siguiente termina el trabajo. Se omiten los formatos sin lector y
 carpetas ocultas, de entornos, dependencias y cachés; los archivos que no se puedan
 leer se listan al final.
 
-Si la carpeta no existe o está vacía, el índice no se toca. Para vaciarlo a
-propósito, añade `--prune`.
+Si la carpeta no existe, está vacía o es otra (ningún documento del índice está en
+ella), el índice no se toca. Para borrar a propósito lo que tenía, añade `--prune`.
 
 Pruebas: `uv run python -m pytest -q`. La primera vez descargan el modelo de
 embeddings (unos 920 MB).

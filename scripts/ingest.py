@@ -7,14 +7,15 @@ Uso (índice de desarrollo, valores por defecto):
 Uso (índice de evaluación sobre el corpus congelado):
     uv run python -m scripts.ingest --docs-dir data/eval_corpus --index-dir data/indexes/eval_qdrant_db
 
-Si la carpeta no existe o está vacía no se toca el índice, salvo que se pida con --prune.
+Si la carpeta no existe, está vacía o no comparte ningún documento con el índice, este no se
+toca, salvo que se pida con --prune.
 """
 import argparse
 import logging
 
 from src.embeddings.embedder import Embedder, MAX_SEQ_LENGTH
 from src.embeddings.vector_store import VectorStore
-from src.sync import EmptyLibraryError, sync_library
+from src.sync import WouldEmptyIndexError, sync_library
 
 logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
 
@@ -29,7 +30,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--index-dir", default=DEFAULT_INDEX_DIR, help="Carpeta del índice Qdrant local.")
     parser.add_argument("--collection", default=DEFAULT_COLLECTION, help="Nombre de la colección.")
     parser.add_argument("--prune", action="store_true",
-                        help="Vaciar el índice si la carpeta no existe o no tiene documentos.")
+                        help="Borrar lo que tenga el índice aunque la carpeta falte, esté vacía o sea otra.")
     return parser.parse_args()
 
 
@@ -40,8 +41,8 @@ def main() -> None:
     try:
         report = sync_library(args.docs_dir, store, embedder, prune=args.prune)
         total = store.count()
-    except EmptyLibraryError as exc:
-        raise SystemExit(f"{exc}\nEl índice no se ha tocado. Para vaciarlo, repite con --prune.")
+    except WouldEmptyIndexError as exc:
+        raise SystemExit(f"{exc}\nEl índice no se ha tocado. Para borrar lo que tiene, repite con --prune.")
     finally:
         store.close()
 

@@ -26,8 +26,8 @@ logger = logging.getLogger(__name__)
 IGNORED_DIRS = {"node_modules", "__pycache__", "site-packages", "venv"}
 
 
-class EmptyLibraryError(Exception):
-    """La carpeta no existe o no tiene documentos: seguir vaciaría el índice."""
+class WouldEmptyIndexError(Exception):
+    """La carpeta falta, está vacía o es otra: seguir borraría del índice todo lo que tenía."""
 
 
 @dataclass
@@ -81,20 +81,23 @@ def sync_library(
 ) -> SyncReport:
     """Indexa lo nuevo y lo cambiado de `docs_dir` y borra del índice lo que ya no está.
 
-    Con `prune` se admite que la carpeta falte o esté vacía, y el índice se vacía.
+    Con `prune` se admite que la carpeta falte, esté vacía o no comparta ningún documento con
+    el índice, y se borra todo lo que este tenía.
 
     Raises:
-        EmptyLibraryError: si no hay documentos y no se ha pedido `prune`.
+        WouldEmptyIndexError: en esos casos, si no se ha pedido `prune`.
     """
     root = Path(docs_dir).resolve()
     pipeline = build_default_pipeline(base_dir=root)
     files, unreadable_dirs = _find_documents(root, pipeline.readers) if root.is_dir() else ({}, [])
     if not files and not prune:
-        raise EmptyLibraryError(f"No existe o no tiene documentos admitidos: {root}")
+        raise WouldEmptyIndexError(f"No existe o no tiene documentos admitidos: {root}")
 
     splitters = {True: CodeSplitter(), False: RecursiveTextSplitter()}
     version = index_version(embedder.model_name)
     indexed = store.list_documents()
+    if indexed and not prune and indexed.keys().isdisjoint(map(document_id_from_source, files)):
+        raise WouldEmptyIndexError(f"Ningún documento del índice está en {root}. ¿Es otra carpeta?")
     report = SyncReport(failed=list(unreadable_dirs))
 
     for source, path in files.items():

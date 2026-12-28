@@ -86,13 +86,27 @@ def test_missing_or_empty_folder_keeps_index_unless_pruning(docs, store, delete_
         (docs / ".gitkeep").unlink()
         docs.rmdir()
 
-    with pytest.raises(sync.EmptyLibraryError):
+    with pytest.raises(sync.WouldEmptyIndexError):
         run(docs, store)
     assert store.count() == 2
 
     report, _ = run(docs, store, prune=True)
     assert report.removed == ["a.md", "b.py"]
     assert store.count() == 0
+
+
+def test_another_folder_does_not_wipe_the_index_unless_pruning(docs, store, tmp_path):
+    run(docs, store)
+    other = tmp_path / "otra"
+    other.mkdir()
+    (other / "c.md").write_text("# Otra biblioteca", encoding="utf-8")
+
+    with pytest.raises(sync.WouldEmptyIndexError, match="otra carpeta"):
+        run(other, store)
+    assert {d["source"] for d in store.list_documents().values()} == {"a.md", "b.py"}
+
+    report, _ = run(other, store, prune=True)
+    assert (report.added, report.removed) == (["c.md"], ["a.md", "b.py"])
 
 
 def test_unsupported_files_and_dependency_folders_are_skipped(docs, store):

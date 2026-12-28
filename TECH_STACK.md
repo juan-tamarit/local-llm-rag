@@ -630,7 +630,7 @@ La aplicación web incluirá una sección para añadir y quitar documentos de la
 - La API es el único proceso que abre `VectorStore` (el modo local de Qdrant admite uno), y tras cada alta o baja se llama a `HybridRetriever.refresh()`.
 - La ingesta se ejecuta en segundo plano con estado de progreso: embeber en CPU cuesta unos 40 ms por chunk.
 - Solo se ofrecen las extensiones con lector registrado, y el chunker por AST cubre únicamente Python.
-- `VectorStore.list_documents()` y `sync_library` (`src/sync.py`) ya cubren el listado y la actualización: los documentos cuyo archivo ya no existe se borran siempre, y `--prune` solo hace falta para vaciar el índice cuando la carpeta falta o está vacía.
+- `VectorStore.list_documents()` y `sync_library` (`src/sync.py`) ya cubren el listado y la actualización: los documentos cuyo archivo ya no existe se borran siempre, y `--prune` solo hace falta para borrar lo que tiene el índice cuando la carpeta falta, está vacía o no comparte ningún documento con él (protege de indexar otra carpeta por error).
 
 ## 9. Arquitectura general
 
