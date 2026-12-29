@@ -310,3 +310,76 @@ def test_damaged_or_foreign_index_says_what_to_do(index, damage):
             VectorStore(persist_dir=str(index))
         assert "dimensión" in str(kept.value)
         assert error_of(index, "hola") == first
+
+
+@pytest.fixture
+def project(tmp_path):
+    folder = tmp_path / "proyecto"
+    folder.mkdir()
+    (folder / "fusion.py").write_text("def fusionar(k=60):\n    return k\n", encoding="utf-8")
+    return folder
+
+
+def test_sources_tell_the_project_apart_from_the_manuals(index, project, monkeypatch, capsys):
+    llm = use_generator(monkeypatch, "Vale [S1] [S2].")
+
+    ask(index, "fusionar", "--proyecto", str(project))
+
+    out = capsys.readouterr().out
+    assert "[S1] proyecto: fusion.py, líneas 1-2\n[S2] manual: docs/fusión.md, líneas 3-7\n" in out
+    prompt = llm.messages[-1]["content"]
+    assert prompt.count("Origin: current code of the user's project") == 1
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["sin índice", "índice vacío"])
+def test_project_works_without_manuals_and_without_the_embedder(
+        tmp_path, project, monkeypatch, capsys, empty):
+    monkeypatch.setitem(sys.modules, "src.embeddings.embedder", None)  # importarlo fallaría
+    folder = tmp_path / "manuales"
+    if empty:
+        VectorStore(persist_dir=str(folder)).close()
+    use_generator(monkeypatch, "Vale [S1].")
+
+    ask(folder, "fusionar", "--proyecto", str(project))
+
+    out, err = capsys.readouterr()
+    assert "[S1] proyecto: fusion.py" in out
+    assert "sin manuales" in err and "nada relacionado" not in err
+    assert folder.exists() == empty
+
+
+def test_file_without_project_means_the_current_folder(index, project, monkeypatch, capsys):
+    monkeypatch.chdir(project)
+
+    ask(index, "¿Qué?", "--archivo", "fusion.py", "--fragmentos")
+
+    assert "proyecto: fusion.py, líneas 1-2" in capsys.readouterr().out
+
+
+def test_project_code_is_not_saved_in_the_index(index, project, monkeypatch):
+    use_generator(monkeypatch, "Vale [S1].")
+
+    ask(index, "fusionar", "--proyecto", str(project))
+
+    store = VectorStore(persist_dir=str(index))
+    try:
+        assert store.count() == 1
+    finally:
+        store.close()
+
+
+def test_question_that_finds_nothing_in_the_project_is_warned(index, project, monkeypatch, capsys):
+    use_generator(monkeypatch, "Vale [S1].")
+
+    ask(index, "berenjena", "--proyecto", str(project))
+
+    assert "nada relacionado" in capsys.readouterr().err
+
+
+def test_secret_file_is_refused_before_anything_is_loaded(tmp_path, project):
+    (project / ".env").write_text("CLAVE=1", encoding="utf-8")
+
+    message = error_of(tmp_path / "no-existe", "hola", "--proyecto", str(project),
+                       "--archivo", ".env")
+
+    assert "secretos" in message

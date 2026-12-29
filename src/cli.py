@@ -1,4 +1,4 @@
-"""Pregunta a tus documentos indexados desde la terminal."""
+"""Pregunta a tus manuales indexados y a tu proyecto desde la terminal."""
 import argparse
 import sys
 from pathlib import Path
@@ -6,8 +6,10 @@ from queue import Empty, Queue
 from threading import Thread
 from typing import Iterator
 
+from src.embeddings.vector_store import VectorStore
 from src.generation.base import GenerationConfig, GenerationResult, Mode
-from src.index_access import DEFAULT_INDEX_DIR, open_index
+from src.index_access import DEFAULT_INDEX_DIR, NoManualsError, open_index
+from src.project import ProjectRetriever
 from src.retrieval.base import RetrievalResult
 from src.retrieval.hybrid import HybridRetriever
 
@@ -35,6 +37,10 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("pregunta", nargs="+", help="lo que quieres saber")
     parser.add_argument("--modo", choices=MODES, default="consultor",
                         help="consultor explica y orienta (por defecto); programador escribe el código")
+    parser.add_argument("--proyecto", type=Path, nargs="?", const=Path("."), metavar="CARPETA",
+                        help="preguntar por el código de esa carpeta (sin indicarla, la actual)")
+    parser.add_argument("--archivo", type=Path,
+                        help="archivo del proyecto sobre el que preguntas (implica --proyecto)")
     parser.add_argument("--fragmentos", action="store_true",
                         help="enseñar lo que encuentra la búsqueda, sin usar el modelo")
     parser.add_argument("--index-dir", type=Path, default=DEFAULT_INDEX_DIR,
@@ -43,24 +49,51 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def _run(question: str, args: argparse.Namespace) -> None:
-    store = open_index(args.index_dir)
+    project = None
+    if args.proyecto or args.archivo:
+        project = ProjectRetriever(args.proyecto or Path("."), args.archivo)
     try:
-        # Aquí y no arriba: carga torch, que tarda, y los errores del índice salen al momento.
-        from transformers.utils.logging import disable_progress_bar
-
-        from src.embeddings.embedder import Embedder
-
-        disable_progress_bar()  # la barra de carga del modelo se mezcla con la respuesta
-        retriever = HybridRetriever(Embedder(), store)
+        store = open_index(args.index_dir)
+    except NoManualsError as exc:
+        if not project:
+            raise
+        print(f"Aviso: respondo sin manuales. {exc}", file=sys.stderr)
+        store = None
+    try:
+        manuals = _manuals_retriever(store) if store else None
+        if project:
+            project.manuals = manuals
+        retriever = project or manuals
         if args.fragmentos:
-            _print_fragments(retriever.search_hybrid(question, limit=GenerationConfig.max_rag_chunks))
+            results = retriever.search_hybrid(question, limit=GenerationConfig.max_rag_chunks)
+            _warn_if_project_missed(project)
+            _print_fragments(results, with_origin=bool(project))
         else:
-            _print_answer(retriever, question, MODES[args.modo])
+            _print_answer(retriever, question, MODES[args.modo], project)
     finally:
-        store.close()
+        if store:
+            store.close()
 
 
-def _print_answer(retriever: HybridRetriever, question: str, mode: Mode) -> None:
+def _manuals_retriever(store: VectorStore) -> HybridRetriever:
+    # Aquí y no arriba: carga torch, que tarda, y los errores del índice salen al momento.
+    from transformers.utils.logging import disable_progress_bar
+
+    from src.embeddings.embedder import Embedder
+
+    disable_progress_bar()  # la barra de carga del modelo se mezcla con la respuesta
+    return HybridRetriever(Embedder(), store)
+
+
+def _warn_if_project_missed(project: ProjectRetriever | None) -> None:
+    if project and not project.found_in_project:
+        print("Aviso: no he encontrado en el proyecto nada relacionado con la pregunta. Usa "
+              "palabras que aparezcan en el código o indica el archivo con --archivo.",
+              file=sys.stderr)
+
+
+def _print_answer(retriever: HybridRetriever | ProjectRetriever, question: str, mode: Mode,
+                  project: ProjectRetriever | None) -> None:
     # Solo aquí: enseñar fragmentos no debe cargar nada del generador.
     from src.generation.engine import load_generator
     from src.generation.pipeline import RAGGenerator
@@ -71,10 +104,12 @@ def _print_answer(retriever: HybridRetriever, question: str, mode: Mode) -> None
     try:
         for kind, value in generator.answer_stream(question, mode):
             if kind == "token":
+                if not answering:  # la búsqueda ya está hecha: se avisa antes de la respuesta
+                    _warn_if_project_missed(project)
                 print(value, end="", flush=True)
                 answering = True
             else:
-                _print_sources(value)
+                _print_sources(value, with_origin=bool(project))
     except BaseException:
         if answering:
             print(flush=True)  # el aviso del error no debe quedar pegado a la respuesta
@@ -116,26 +151,29 @@ def _read_in_background(pieces: Iterator[str]) -> Iterator[str]:
         yield piece
 
 
-def _print_sources(result: GenerationResult) -> None:
+def _print_sources(result: GenerationResult, with_origin: bool) -> None:
     print("\n")
     if not result.sources:
         print("Aviso: la respuesta no cita ninguna fuente; compruébala antes de fiarte.")
         return
     print("Fuentes:")
     for source in result.sources:
-        print(f"[{source['ref']}] {_location(source)}")
+        print(f"[{source['ref']}] {_location(source, with_origin)}")
 
 
-def _print_fragments(results: list[RetrievalResult]) -> None:
+def _print_fragments(results: list[RetrievalResult], with_origin: bool) -> None:
     for number, result in enumerate(results, start=1):
-        print(f"[{number}] {_location(result.payload)}")
+        print(f"[{number}] {_location(result.payload, with_origin)}")
         print(result.content.rstrip(), end="\n\n")
 
 
-def _location(source: dict) -> str:
+def _location(source: dict, with_origin: bool) -> str:
     start, end = source.get("start_line"), source.get("end_line")
     lines = "" if start is None or end is None else f", líneas {start}-{end}"
-    return f"{source['source']}{lines}"
+    origin = ""
+    if with_origin:
+        origin = "proyecto: " if source.get("origin") == "project" else "manual: "
+    return f"{origin}{source['source']}{lines}"
 
 
 if __name__ == "__main__":
