@@ -1,0 +1,1223 @@
+# Preguntas estándar de programación para medir un modelo (scripts/run_programming_eval.py).
+# Son propias, genéricas y sin relación con ningún proyecto real.
+#
+# Cada pregunta de código indica el archivo que se pide (`archivo`), los que se le dan
+# (`[pregunta.archivos]`), cómo se comprueba (`prueba` en Python, o `filas` en SQL), una
+# `referencia` que supera la comprobación y varias `incorrectas` que no. Las de categoría
+# "sin_respuesta" preguntan por cosas inventadas, que ningún manual explica.
+
+# --- Python -------------------------------------------------------------------
+
+[[pregunta]]
+id = "py-01"
+categoria = "python"
+enunciado = "Escribe en Python una función `minutos_a_texto(minutos)` que reciba un entero no negativo y devuelva la duración como '2 h 5 min'. Si no llega a una hora devuelve solo '45 min', y si son horas exactas, solo '3 h'. Cero es '0 min'."
+archivo = "solucion.py"
+define = "minutos_a_texto"
+prueba = '''
+from solucion import minutos_a_texto as f
+assert [f(0), f(45), f(60), f(125), f(180)] == ['0 min', '45 min', '1 h', '2 h 5 min', '3 h']
+'''
+referencia = '''
+def minutos_a_texto(minutos):
+    horas, resto = divmod(minutos, 60)
+    partes = [f"{horas} h"] if horas else []
+    if resto or not horas:
+        partes.append(f"{resto} min")
+    return " ".join(partes)
+'''
+incorrectas = ['''
+def minutos_a_texto(minutos):
+    return f"{minutos // 60} h {minutos % 60} min"
+''', '''
+def minutos_a_texto(minutos):
+    horas, resto = divmod(minutos, 60)
+    partes = [f"{horas} h"] if horas else []
+    if resto:
+        partes.append(f"{resto} min")
+    return " ".join(partes)
+''']
+
+[[pregunta]]
+id = "py-02"
+categoria = "python"
+enunciado = "Escribe en Python una función `agrupar_por_inicial(nombres)` que devuelva un diccionario de inicial en mayúscula a la lista de nombres que empiezan por ella, sin distinguir mayúsculas de minúsculas. Cada lista va ordenada alfabéticamente sin distinguir mayúsculas y las cadenas vacías se ignoran. No modifiques la lista recibida."
+archivo = "solucion.py"
+define = "agrupar_por_inicial"
+prueba = '''
+from solucion import agrupar_por_inicial as f
+nombres = ['marta', '', 'Ana', 'Marcos', 'alberto']
+assert f(nombres) == {'M': ['Marcos', 'marta'], 'A': ['alberto', 'Ana']}
+assert nombres == ['marta', '', 'Ana', 'Marcos', 'alberto']
+assert f([]) == {}
+'''
+referencia = '''
+def agrupar_por_inicial(nombres):
+    grupos = {}
+    for nombre in sorted(filter(None, nombres), key=str.lower):
+        grupos.setdefault(nombre[0].upper(), []).append(nombre)
+    return grupos
+'''
+incorrectas = ['''
+def agrupar_por_inicial(nombres):
+    grupos = {}
+    for nombre in sorted(filter(None, nombres)):
+        grupos.setdefault(nombre[0], []).append(nombre)
+    return grupos
+''', '''
+def agrupar_por_inicial(nombres):
+    grupos = {}
+    for nombre in sorted(filter(None, nombres), key=None):
+        grupos.setdefault(nombre[0].upper(), []).append(nombre)
+    return grupos
+''', '''
+def agrupar_por_inicial(nombres):
+    grupos = {}
+    nombres.sort(key=str.lower)
+    for nombre in sorted(filter(None, nombres), key=str.lower):
+        grupos.setdefault(nombre[0].upper(), []).append(nombre)
+    return grupos
+''']
+
+[[pregunta]]
+id = "py-03"
+categoria = "python"
+enunciado = "Escribe en Python una función `trocear(elementos, tamano)` que parta una lista en listas consecutivas de `tamano` elementos; la última puede ser más corta. Si `tamano` es menor que 1, lanza ValueError."
+archivo = "solucion.py"
+define = "trocear"
+prueba = '''
+from solucion import trocear as f
+assert f([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]]
+assert f([1, 2], 5) == [[1, 2]]
+assert f([], 3) == []
+for malo in (0, -1):
+    try:
+        f([1], malo)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError('debía lanzar ValueError')
+'''
+referencia = '''
+def trocear(elementos, tamano):
+    if tamano < 1:
+        raise ValueError("tamano debe ser al menos 1")
+    return [elementos[i:i + tamano] for i in range(0, len(elementos), tamano)]
+'''
+incorrectas = ['''
+def trocear(elementos, tamano):
+    return [elementos[i:i + tamano] for i in range(0, len(elementos), tamano)]
+''', '''
+def trocear(elementos, tamano):
+    if tamano < 1:
+        raise ValueError("tamano debe ser al menos 1")
+    return [elementos[i:i + tamano] for i in range(0, len(elementos) - len(elementos) % tamano, tamano)]
+''']
+
+[[pregunta]]
+id = "py-04"
+categoria = "python"
+enunciado = "Escribe en Python una función `solapan(a, b)`. Cada argumento es una tupla (inicio, fin) de textos 'HH:MM' del mismo día. Devuelve True si los dos intervalos comparten algún instante; si uno termina justo cuando empieza el otro, no se solapan."
+archivo = "solucion.py"
+define = "solapan"
+prueba = '''
+from solucion import solapan as f
+assert f(('09:00', '10:00'), ('09:30', '11:00')) is True
+assert f(('09:00', '12:00'), ('10:00', '10:30')) is True
+assert f(('10:00', '10:30'), ('09:00', '12:00')) is True
+assert f(('09:00', '10:00'), ('10:00', '11:00')) is False
+assert f(('14:00', '15:00'), ('09:00', '10:00')) is False
+assert f(('10:00', '11:00'), ('09:00', '10:00')) is False
+assert f(('09:30', '11:00'), ('09:00', '10:00')) is True
+assert f(('09:00', '10:00'), ('09:00', '10:00')) is True
+'''
+referencia = '''
+def solapan(a, b):
+    return a[0] < b[1] and b[0] < a[1]
+'''
+incorrectas = ['''
+def solapan(a, b):
+    return a[0] <= b[1] and b[0] <= a[1]
+''', '''
+def solapan(a, b):
+    return b[0] < a[1]
+''', '''
+def solapan(a, b):
+    return a[0] < b[0] < a[1] or b[0] < a[0] < b[1]
+''']
+
+[[pregunta]]
+id = "py-05"
+categoria = "python"
+enunciado = "Escribe en Python una clase `ColaTurnos` para atender personas: `llegar(nombre, preferente=False)` añade a alguien; `atender()` devuelve y quita a quien toca, primero las personas preferentes y, dentro de cada grupo, por orden de llegada; si no queda nadie devuelve None. `len()` de la cola dice cuántas personas esperan."
+archivo = "solucion.py"
+define = "ColaTurnos"
+prueba = '''
+from solucion import ColaTurnos
+cola = ColaTurnos()
+assert len(cola) == 0 and cola.atender() is None
+cola.llegar('Zoe')
+cola.llegar('Ada', preferente=True)
+cola.llegar('Bea')
+cola.llegar('Abel', preferente=True)
+assert len(cola) == 4
+assert [cola.atender() for _ in range(5)] == ['Ada', 'Abel', 'Zoe', 'Bea', None]
+assert len(cola) == 0
+'''
+referencia = '''
+from collections import deque
+
+
+class ColaTurnos:
+    def __init__(self):
+        self.preferentes, self.resto = deque(), deque()
+
+    def llegar(self, nombre, preferente=False):
+        (self.preferentes if preferente else self.resto).append(nombre)
+
+    def atender(self):
+        cola = self.preferentes or self.resto
+        return cola.popleft() if cola else None
+
+    def __len__(self):
+        return len(self.preferentes) + len(self.resto)
+'''
+incorrectas = ['''
+class ColaTurnos:
+    def __init__(self):
+        self.personas = []
+
+    def llegar(self, nombre, preferente=False):
+        self.personas.append(nombre)
+
+    def atender(self):
+        return self.personas.pop(0) if self.personas else None
+
+    def __len__(self):
+        return len(self.personas)
+''', '''
+from collections import deque
+
+
+class ColaTurnos:
+    def __init__(self):
+        self.preferentes, self.resto = deque(), deque()
+
+    def llegar(self, nombre, preferente=False):
+        (self.preferentes if preferente else self.resto).append(nombre)
+
+    def atender(self):
+        cola = self.preferentes or self.resto
+        return cola.pop() if cola else None
+
+    def __len__(self):
+        return len(self.preferentes) + len(self.resto)
+''']
+
+[[pregunta]]
+id = "py-06"
+categoria = "python"
+enunciado = "Escribe en Python una función `leer_ajustes(texto)` que interprete líneas `clave=valor` y devuelva un diccionario. Ignora las líneas vacías y los comentarios: las líneas cuyo primer carácter que no sea un espacio es '#'. Quita los espacios alrededor de la clave y del valor. El valor puede contener '='. Si una clave se repite, vale la última. Si una línea no tiene '=', lanza ValueError."
+archivo = "solucion.py"
+define = "leer_ajustes"
+prueba = '''
+from solucion import leer_ajustes as f
+texto = '# comentario\n\n color = azul \nformula=a=b\n  # otro\nvacio=\ncolor=rojo'
+assert f(texto) == {'color': 'rojo', 'formula': 'a=b', 'vacio': ''}
+assert f('') == {}
+try:
+    f('sin separador')
+except ValueError:
+    pass
+else:
+    raise AssertionError('debía lanzar ValueError')
+'''
+referencia = '''
+def leer_ajustes(texto):
+    ajustes = {}
+    for linea in map(str.strip, texto.splitlines()):
+        if not linea or linea.startswith("#"):
+            continue
+        clave, separador, valor = linea.partition("=")
+        if not separador:
+            raise ValueError(f"Línea sin '=': {linea}")
+        ajustes[clave.strip()] = valor.strip()
+    return ajustes
+'''
+incorrectas = ['''
+def leer_ajustes(texto):
+    return dict(linea.split("=") for linea in texto.splitlines() if "=" in linea)
+''', '''
+def leer_ajustes(texto):
+    ajustes = {}
+    for linea in map(str.strip, texto.splitlines()):
+        if not linea or linea.startswith("#"):
+            continue
+        clave, separador, valor = linea.partition("=")
+        if not separador:
+            raise ValueError(f"Línea sin '=': {linea}")
+        ajustes.setdefault(clave.strip(), valor.strip())
+    return ajustes
+''', '''
+def leer_ajustes(texto):
+    ajustes = {}
+    for linea in map(str.strip, texto.splitlines()):
+        if not linea or linea.startswith("#"):
+            continue
+        clave, separador, valor = linea.partition("=")
+        if not separador:
+            continue
+        ajustes[clave.strip()] = valor.strip()
+    return ajustes
+''']
+
+[[pregunta]]
+id = "py-07"
+categoria = "python"
+enunciado = "Escribe en Python un decorador `reintentar(veces)` que vuelva a llamar a la función decorada mientras lance una excepción, hasta un máximo de `veces` llamadas en total. Si todas fallan, deja salir la última excepción. Conserva el nombre de la función decorada."
+archivo = "solucion.py"
+define = "reintentar"
+prueba = '''
+from solucion import reintentar
+llamadas = []
+
+@reintentar(3)
+def inestable(x, extra=0):
+    llamadas.append(x)
+    if len(llamadas) < 3:
+        raise KeyError(len(llamadas))
+    return x + extra
+
+assert inestable(1, extra=2) == 3 and len(llamadas) == 3
+assert inestable.__name__ == 'inestable'
+
+fallos = []
+
+@reintentar(2)
+def rota():
+    fallos.append(1)
+    raise OSError(f'intento {len(fallos)}')
+
+try:
+    rota()
+except OSError as error:
+    assert str(error) == 'intento 2'
+else:
+    raise AssertionError('debía fallar')
+assert len(fallos) == 2
+
+correctas = []
+
+@reintentar(5)
+def estable():
+    correctas.append(1)
+    return 'ok'
+
+assert estable() == 'ok' and len(correctas) == 1
+'''
+referencia = '''
+from functools import wraps
+
+
+def reintentar(veces):
+    def decorar(funcion):
+        @wraps(funcion)
+        def envoltura(*args, **kwargs):
+            for intento in range(veces):
+                try:
+                    return funcion(*args, **kwargs)
+                except Exception:
+                    if intento == veces - 1:
+                        raise
+        return envoltura
+    return decorar
+'''
+incorrectas = ['''
+def reintentar(veces):
+    def decorar(funcion):
+        def envoltura(*args, **kwargs):
+            for _ in range(veces):
+                try:
+                    return funcion(*args, **kwargs)
+                except Exception:
+                    pass
+        return envoltura
+    return decorar
+''', '''
+from functools import wraps
+
+
+def reintentar(veces):
+    def decorar(funcion):
+        @wraps(funcion)
+        def envoltura(*args, **kwargs):
+            resultado = error = None
+            for _ in range(veces):
+                try:
+                    resultado, error = funcion(*args, **kwargs), None
+                except Exception as fallo:
+                    error = fallo
+            if error:
+                raise error
+            return resultado
+        return envoltura
+    return decorar
+''']
+
+[[pregunta]]
+id = "py-08"
+categoria = "python"
+enunciado = "Write a Python function `top_words(text, n)` that returns the n most frequent words of a text as a list of (word, count) tuples. Compare words in lowercase and ignore punctuation. Sort by count, highest first, and break ties alphabetically."
+archivo = "solucion.py"
+define = "top_words"
+prueba = '''
+from solucion import top_words as f
+text = 'Pear, apple! pear. Kiwi apple; PEAR fig'
+assert f(text, 3) == [('pear', 3), ('apple', 2), ('fig', 1)]
+assert f(text, 0) == []
+assert f('b a', 2) == [('a', 1), ('b', 1)]
+assert f('', 5) == []
+'''
+referencia = '''
+import re
+from collections import Counter
+
+
+def top_words(text, n):
+    counts = Counter(re.findall(r"\w+", text.lower()))
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]
+'''
+incorrectas = ['''
+from collections import Counter
+
+
+def top_words(text, n):
+    return Counter(text.lower().split()).most_common(n)
+''', '''
+import re
+from collections import Counter
+
+
+def top_words(text, n):
+    counts = Counter(re.findall(r"\w+", text.lower()))
+    return counts.most_common(n)
+''', '''
+import re
+from collections import Counter
+
+
+def top_words(text, n):
+    counts = Counter(re.findall(r"\w+", text))
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]
+''']
+
+[[pregunta]]
+id = "py-09"
+categoria = "python"
+enunciado = "Escribe en Python una función `aplanar(estructura)` que reciba una lista que puede contener listas anidadas a cualquier profundidad y devuelva una lista plana con los elementos en el mismo orden. Las cadenas y las tuplas se tratan como elementos, no se abren."
+archivo = "solucion.py"
+define = "aplanar"
+prueba = '''
+from solucion import aplanar as f
+assert f([1, [2, [3, [4]]], 5]) == [1, 2, 3, 4, 5]
+assert f(['ab', ['cd', (1, 2)], []]) == ['ab', 'cd', (1, 2)]
+assert f([]) == []
+'''
+referencia = '''
+def aplanar(estructura):
+    plana = []
+    for elemento in estructura:
+        if isinstance(elemento, list):
+            plana.extend(aplanar(elemento))
+        else:
+            plana.append(elemento)
+    return plana
+'''
+incorrectas = ['''
+def aplanar(estructura):
+    return [x for parte in estructura for x in (parte if isinstance(parte, list) else [parte])]
+''', '''
+def aplanar(estructura):
+    plana = []
+    for elemento in estructura:
+        if isinstance(elemento, (list, tuple)):
+            plana.extend(aplanar(elemento))
+        else:
+            plana.append(elemento)
+    return plana
+''']
+
+# --- SQL ----------------------------------------------------------------------
+
+[[pregunta]]
+id = "sql-01"
+categoria = "sql"
+enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva el título de los libros publicados antes del año 2000, del más antiguo al más reciente."
+archivo = "consulta.sql"
+filas = [["Mareas"], ["El faro"], ["Cartografía"]]
+referencia = "SELECT titulo FROM libros WHERE anio < 2000 ORDER BY anio;"
+incorrectas = ["SELECT titulo FROM libros WHERE anio <= 2000 ORDER BY anio;", '''
+SELECT titulo FROM libros WHERE anio < 2000;
+''']
+[pregunta.archivos]
+"esquema.sql" = '''
+CREATE TABLE libros (id INTEGER PRIMARY KEY, titulo TEXT, anio INTEGER);
+INSERT INTO libros VALUES (1, 'El faro', 1987), (2, 'Niebla baja', 2000),
+  (3, 'Mareas', 1975), (4, 'Cartografía', 1999), (5, 'Deriva', 2015);
+'''
+
+[[pregunta]]
+id = "sql-02"
+categoria = "sql"
+enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva, para cada socio, su nombre y cuántos préstamos tiene, incluidos los socios sin ninguno (con 0). Ordena por número de préstamos de mayor a menor y, a igualdad, por nombre."
+archivo = "consulta.sql"
+filas = [["Lía", 3], ["Bruno", 1], ["Iker", 0], ["Noa", 0]]
+referencia = '''
+SELECT s.nombre, COUNT(p.id) AS total FROM socios s
+LEFT JOIN prestamos p ON p.socio_id = s.id
+GROUP BY s.id ORDER BY total DESC, s.nombre;
+'''
+incorrectas = ['''
+SELECT s.nombre, COUNT(*) AS total FROM socios s
+JOIN prestamos p ON p.socio_id = s.id
+GROUP BY s.id ORDER BY total DESC, s.nombre;
+''', '''
+SELECT s.nombre, COUNT(p.id) AS total FROM socios s
+LEFT JOIN prestamos p ON p.socio_id = s.id GROUP BY s.id ORDER BY total DESC;
+''']
+[pregunta.archivos]
+"esquema.sql" = '''
+CREATE TABLE socios (id INTEGER PRIMARY KEY, nombre TEXT);
+CREATE TABLE prestamos (id INTEGER PRIMARY KEY, socio_id INTEGER REFERENCES socios(id));
+INSERT INTO socios VALUES (1, 'Noa'), (2, 'Lía'), (3, 'Bruno'), (4, 'Iker');
+INSERT INTO prestamos VALUES (1, 2), (2, 2), (3, 3), (4, 2);
+'''
+
+[[pregunta]]
+id = "sql-03"
+categoria = "sql"
+enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva las categorías cuyo importe total de ventas supere 100, con ese total, de mayor a menor."
+archivo = "consulta.sql"
+filas = [["aseo", 500], ["jardín", 180], ["cocina", 130]]
+referencia = '''
+SELECT categoria, SUM(importe) AS total FROM ventas
+GROUP BY categoria HAVING total > 100 ORDER BY total DESC;
+'''
+incorrectas = ['''
+SELECT categoria, SUM(importe) AS total FROM ventas
+WHERE importe > 100 GROUP BY categoria ORDER BY total DESC;
+''', '''
+SELECT categoria, SUM(importe) FROM ventas GROUP BY categoria HAVING SUM(importe) > 100;
+''', '''
+SELECT categoria, SUM(importe) AS total FROM ventas
+GROUP BY categoria HAVING total >= 100 ORDER BY total DESC;
+''']
+[pregunta.archivos]
+"esquema.sql" = '''
+CREATE TABLE ventas (id INTEGER PRIMARY KEY, categoria TEXT, importe INTEGER);
+INSERT INTO ventas (categoria, importe) VALUES ('cocina', 70), ('cocina', 60),
+  ('jardín', 150), ('jardín', 30), ('baño', 100), ('salón', 20), ('aseo', 500);
+'''
+
+[[pregunta]]
+id = "sql-04"
+categoria = "sql"
+enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva el nombre de las recetas que no usan ningún ingrediente de origen animal, en orden alfabético."
+archivo = "consulta.sql"
+filas = [["Ensalada"], ["Gazpacho"]]
+referencia = '''
+SELECT r.nombre FROM recetas r WHERE NOT EXISTS (
+  SELECT 1 FROM usos u JOIN ingredientes i ON i.id = u.ingrediente_id
+  WHERE u.receta_id = r.id AND i.animal = 1)
+ORDER BY r.nombre;
+'''
+incorrectas = ['''
+SELECT DISTINCT r.nombre FROM recetas r
+JOIN usos u ON u.receta_id = r.id JOIN ingredientes i ON i.id = u.ingrediente_id
+WHERE i.animal = 0 ORDER BY r.nombre;
+''', '''
+SELECT r.nombre FROM recetas r WHERE NOT EXISTS (
+  SELECT 1 FROM usos u JOIN ingredientes i ON i.id = u.ingrediente_id
+  WHERE u.receta_id = r.id AND i.animal = 1);
+''']
+[pregunta.archivos]
+"esquema.sql" = '''
+CREATE TABLE recetas (id INTEGER PRIMARY KEY, nombre TEXT);
+CREATE TABLE ingredientes (id INTEGER PRIMARY KEY, nombre TEXT, animal INTEGER);
+CREATE TABLE usos (receta_id INTEGER, ingrediente_id INTEGER);
+INSERT INTO recetas VALUES (1, 'Tortilla'), (2, 'Gazpacho'), (3, 'Ensalada');
+INSERT INTO ingredientes VALUES (1, 'huevo', 1), (2, 'patata', 0), (3, 'tomate', 0);
+INSERT INTO usos VALUES (1, 1), (1, 2), (2, 3), (3, 3), (3, 2);
+'''
+
+[[pregunta]]
+id = "sql-05"
+categoria = "sql"
+enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva para cada sensor su nombre y el valor de su lectura más reciente. Ordena por nombre de sensor de la Z a la A."
+archivo = "consulta.sql"
+filas = [["sala", 25], ["patio", 12], ["garaje", 8]]
+referencia = '''
+SELECT sensor, valor FROM (
+  SELECT sensor, valor, ROW_NUMBER() OVER (PARTITION BY sensor ORDER BY momento DESC) AS n
+  FROM lecturas) WHERE n = 1 ORDER BY sensor DESC;
+'''
+incorrectas = ["SELECT sensor, MAX(valor) FROM lecturas GROUP BY sensor ORDER BY sensor DESC;", '''
+SELECT sensor, MIN(valor) FROM lecturas GROUP BY sensor ORDER BY sensor DESC;
+''', '''
+SELECT sensor, valor FROM (
+  SELECT sensor, valor, ROW_NUMBER() OVER (PARTITION BY sensor ORDER BY momento DESC) AS n
+  FROM lecturas) WHERE n = 1;
+''']
+[pregunta.archivos]
+"esquema.sql" = '''
+CREATE TABLE lecturas (sensor TEXT, momento TEXT, valor INTEGER);
+INSERT INTO lecturas VALUES
+  ('patio', '2025-03-03 09:00', 12), ('patio', '2025-03-01 09:00', 15), ('patio', '2025-03-02 09:00', 18),
+  ('sala', '2025-03-01 08:00', 21), ('sala', '2025-03-03 08:00', 25), ('sala', '2025-03-02 08:00', 19),
+  ('garaje', '2025-03-01 07:00', 5), ('garaje', '2025-03-04 07:00', 8), ('garaje', '2025-03-02 07:00', 9);
+'''
+
+[[pregunta]]
+id = "sql-06"
+categoria = "sql"
+enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva el nombre del empleado, el de su departamento y su sueldo para quienes cobran más que la media de su propio departamento. Ordena por nombre."
+archivo = "consulta.sql"
+filas = [["Eva", "Taller", 2100], ["Rita", "Oficina", 1900]]
+referencia = '''
+SELECT e.nombre, d.nombre, e.sueldo FROM empleados e
+JOIN departamentos d ON d.id = e.departamento_id
+WHERE e.sueldo > (SELECT AVG(sueldo) FROM empleados WHERE departamento_id = e.departamento_id)
+ORDER BY e.nombre;
+'''
+incorrectas = ['''
+SELECT e.nombre, d.nombre, e.sueldo FROM empleados e
+JOIN departamentos d ON d.id = e.departamento_id
+WHERE e.sueldo > (SELECT AVG(sueldo) FROM empleados) ORDER BY e.nombre;
+''', '''
+SELECT e.nombre, d.nombre, e.sueldo FROM empleados e
+JOIN departamentos d ON d.id = e.departamento_id
+WHERE e.sueldo > (SELECT AVG(sueldo) FROM empleados WHERE departamento_id = e.departamento_id);
+''']
+[pregunta.archivos]
+"esquema.sql" = '''
+CREATE TABLE departamentos (id INTEGER PRIMARY KEY, nombre TEXT);
+CREATE TABLE empleados (id INTEGER PRIMARY KEY, nombre TEXT, departamento_id INTEGER, sueldo INTEGER);
+INSERT INTO departamentos VALUES (1, 'Oficina'), (2, 'Taller');
+INSERT INTO empleados VALUES (1, 'Rita', 1, 1900), (2, 'Saúl', 1, 1300),
+  (3, 'Ariel', 1, 1600), (4, 'Eva', 2, 2100), (5, 'Teo', 2, 1750);
+'''
+
+[[pregunta]]
+id = "sql-07"
+categoria = "sql"
+enunciado = "Using this SQLite database, write a single query that returns each month (as 'YYYY-MM') and the number of distinct visitors in that month, ordered from the most recent month to the oldest."
+archivo = "consulta.sql"
+filas = [["2025-03", 2], ["2025-02", 1], ["2025-01", 2]]
+referencia = '''
+SELECT strftime('%Y-%m', day) AS month, COUNT(DISTINCT visitor) FROM visits
+GROUP BY month ORDER BY month DESC;
+'''
+incorrectas = ['''
+SELECT strftime('%Y-%m', day) AS month, COUNT(visitor) FROM visits
+GROUP BY month ORDER BY month DESC;
+''', '''
+SELECT strftime('%Y-%m', day) AS month, COUNT(DISTINCT visitor) FROM visits GROUP BY month;
+''']
+[pregunta.archivos]
+"esquema.sql" = '''
+CREATE TABLE visits (visitor TEXT, day TEXT);
+INSERT INTO visits VALUES ('ana', '2025-01-05'), ('ana', '2025-01-19'), ('bo', '2025-01-20'),
+  ('bo', '2025-02-02'), ('bo', '2025-02-03'), ('cy', '2025-03-01'), ('ana', '2025-03-30');
+'''
+
+# --- Arreglar o ampliar código de varios archivos ------------------------------
+
+[[pregunta]]
+id = "pro-01"
+categoria = "proyecto"
+enunciado = "`total_con_iva` de carrito.py devuelve importes equivocados. El total va redondeado a dos decimales. Arréglalo sin cambiar tarifas.py y devuelve el contenido completo de carrito.py."
+archivo = "carrito.py"
+define = "total_con_iva"
+prueba = '''
+from carrito import total_con_iva
+assert total_con_iva([('pan', 2, 1.0), ('libro', 1, 20.0)]) == 22.88
+assert total_con_iva([('vino', 1, 10.0)]) == 12.1
+assert total_con_iva([('vino', 1, 0.99)]) == 1.2
+assert total_con_iva([]) == 0
+'''
+referencia = '''
+from tarifas import tipo_iva
+
+
+def total_con_iva(lineas):
+    total = sum(unidades * precio * (1 + tipo_iva(producto) / 100)
+                for producto, unidades, precio in lineas)
+    return round(total, 2)
+'''
+incorrectas = ['''
+from tarifas import tipo_iva
+
+
+def total_con_iva(lineas):
+    total = sum(unidades * precio * (1 + tipo_iva(producto))
+                for producto, unidades, precio in lineas)
+    return round(total, 2)
+''', '''
+from tarifas import tipo_iva
+
+
+def total_con_iva(lineas):
+    total = sum(unidades * precio * (1 + tipo_iva(producto) / 100)
+                for producto, unidades, precio in lineas)
+    return total
+''']
+[pregunta.archivos]
+"tarifas.py" = '''
+"""Tipos de IVA en tanto por ciento."""
+TIPOS = {"pan": 4, "libro": 4, "leche": 4}
+GENERAL = 21
+
+
+def tipo_iva(producto):
+    return TIPOS.get(producto, GENERAL)
+'''
+"carrito.py" = '''
+from tarifas import tipo_iva
+
+
+def total_con_iva(lineas):
+    """lineas: lista de (producto, unidades, precio sin IVA). Devuelve el total con dos decimales."""
+    total = 0
+    for producto, unidades, precio in lineas:
+        total += unidades * precio + tipo_iva(producto) / 100
+    return round(total, 2)
+'''
+
+[[pregunta]]
+id = "pro-02"
+categoria = "proyecto"
+enunciado = "Añade a inventario.py una función `valor_total()` que devuelva el valor de todas las existencias usando los precios de catalogo.py. Devuelve el contenido completo de inventario.py."
+archivo = "inventario.py"
+define = "valor_total"
+prueba = '''
+import inventario
+assert inventario.valor_total() == 0
+inventario.reponer('tuerca', 100)
+inventario.reponer('llave', 3)
+inventario.reponer('tuerca', 50)
+assert abs(inventario.valor_total() - 39.0) < 1e-9
+import catalogo
+catalogo._ARTICULOS['llave'] = catalogo.Articulo('Llave fija', 10.0)
+assert abs(inventario.valor_total() - 45.0) < 1e-9
+'''
+referencia = '''
+from catalogo import buscar
+
+existencias = {}
+
+
+def reponer(codigo, unidades):
+    existencias[codigo] = existencias.get(codigo, 0) + unidades
+
+
+def valor_total():
+    return sum(buscar(codigo).precio * unidades for codigo, unidades in existencias.items())
+'''
+incorrectas = ['''
+existencias = {}
+
+
+def reponer(codigo, unidades):
+    existencias[codigo] = existencias.get(codigo, 0) + unidades
+
+
+def valor_total():
+    return sum(existencias.values())
+''', '''
+from catalogo import buscar
+
+existencias = {}
+
+
+def reponer(codigo, unidades):
+    existencias[codigo] = existencias.get(codigo, 0) + unidades
+
+
+def valor_total():
+    return sum({"tuerca": 0.1, "llave": 8.0}[codigo] * unidades for codigo, unidades in existencias.items())
+''']
+[pregunta.archivos]
+"catalogo.py" = '''
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Articulo:
+    nombre: str
+    precio: float
+
+
+_ARTICULOS = {"tuerca": Articulo("Tuerca M6", 0.1), "llave": Articulo("Llave fija", 8.0)}
+
+
+def buscar(codigo):
+    return _ARTICULOS[codigo]
+'''
+"inventario.py" = '''
+existencias = {}
+
+
+def reponer(codigo, unidades):
+    existencias[codigo] = existencias.get(codigo, 0) + unidades
+'''
+
+[[pregunta]]
+id = "pro-03"
+categoria = "proyecto"
+enunciado = "Al registrar dos tareas sin etiquetas, la segunda aparece con las etiquetas de la primera. Arregla tareas.py y devuelve su contenido completo."
+archivo = "tareas.py"
+define = "crear_tarea"
+prueba = '''
+from agenda import registrar
+primera = registrar('regar', urgente=True)
+segunda = registrar('barrer')
+assert primera['etiquetas'] == ['urgente']
+assert segunda['etiquetas'] == []
+assert primera['titulo'] == 'regar' and segunda['titulo'] == 'barrer'
+'''
+referencia = '''
+def crear_tarea(titulo, etiquetas=None):
+    return {"titulo": titulo.strip(), "etiquetas": list(etiquetas or [])}
+'''
+incorrectas = ['''
+def crear_tarea(titulo, etiquetas=[]):
+    return {"titulo": titulo.strip(), "etiquetas": etiquetas}
+''', '''
+def crear_tarea(titulo, etiquetas=None):
+    return {"titulo": titulo.strip(), "etiquetas": etiquetas or _SIN_ETIQUETAS}
+
+
+_SIN_ETIQUETAS = []
+''']
+[pregunta.archivos]
+"tareas.py" = '''
+def crear_tarea(titulo, etiquetas=[]):
+    return {"titulo": titulo.strip(), "etiquetas": etiquetas}
+'''
+"agenda.py" = '''
+from tareas import crear_tarea
+
+
+def registrar(titulo, urgente=False):
+    tarea = crear_tarea(titulo)
+    if urgente:
+        tarea["etiquetas"].append("urgente")
+    return tarea
+'''
+
+[[pregunta]]
+id = "pro-04"
+categoria = "proyecto"
+enunciado = "informe.py debe poder generar también CSV. Amplía `exportar` de informe.py para que acepte formato='csv': primera línea 'ciudad,grados' y una línea por medida, unidas con '\\n' y sin salto final, usando `filas` de datos.py. El formato 'texto' sigue igual y cualquier otro lanza ValueError. Devuelve el contenido completo de informe.py."
+archivo = "informe.py"
+define = "exportar"
+prueba = '''
+import datos
+medidas = [('Lugo', 11), ('Cádiz', 19)]
+datos.filas = lambda: list(medidas)
+from informe import exportar
+assert exportar('texto') == 'Lugo: 11 grados\nCádiz: 19 grados'
+assert exportar() == exportar('texto')
+assert exportar('csv') == 'ciudad,grados\nLugo,11\nCádiz,19'
+try:
+    exportar('xml')
+except ValueError:
+    pass
+else:
+    raise AssertionError('debía lanzar ValueError')
+medidas.append(('Soria', 3))
+assert exportar('csv').endswith('\nCádiz,19\nSoria,3')
+'''
+referencia = '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "texto":
+        return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+    if formato == "csv":
+        lineas = [f"{ciudad},{grados}" for ciudad, grados in filas()]
+        return "\n".join(["ciudad,grados", *lineas])
+    raise ValueError(formato)
+'''
+incorrectas = ['''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "csv":
+        return "\n".join(f"{ciudad},{grados}" for ciudad, grados in filas())
+    return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+''', '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "texto":
+        return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+    if formato == "csv":
+        lineas = [f"{ciudad},{grados}" for ciudad, grados in filas()]
+        return "\n".join(["ciudad,grados", *lineas]) + "\n"
+    raise ValueError(formato)
+''', '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "texto":
+        return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+    if formato == "csv":
+        lineas = [f"{ciudad},{grados}" for ciudad, grados in filas()]
+        return "\n".join(["ciudad,grados", *lineas])
+''', '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "texto":
+        return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+    if formato == "csv":
+        lineas = ["Lugo,11", "Cádiz,19"]
+        return "\n".join(["ciudad,grados", *lineas])
+    raise ValueError(formato)
+''']
+[pregunta.archivos]
+"datos.py" = '''
+def filas():
+    return [("Lugo", 11), ("Cádiz", 19)]
+'''
+"informe.py" = '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+'''
+
+[[pregunta]]
+id = "pro-05"
+categoria = "proyecto"
+enunciado = "reservas.py permite reservar una sala ya ocupada en parte y también horas al revés. Arregla `reservar` para que lance ValueError si la hora final no es posterior a la inicial, y SalaOcupada (definida en errores.py) si la franja se cruza con otra de la misma sala. Devuelve el contenido completo de reservas.py."
+archivo = "reservas.py"
+define = "reservar"
+prueba = '''
+from errores import SalaOcupada
+from reservas import reservar
+
+def falla(error, *args):
+    try:
+        reservar(*args)
+    except error:
+        return True
+    return False
+
+reservar('azul', 10, 12)
+assert falla(SalaOcupada, 'azul', 11, 13)
+assert falla(SalaOcupada, 'azul', 9, 11)
+assert falla(SalaOcupada, 'azul', 10, 12)
+assert falla(SalaOcupada, 'azul', 9, 13)
+assert falla(SalaOcupada, 'azul', 10, 11)
+assert falla(ValueError, 'verde', 12, 12)
+assert falla(ValueError, 'verde', 13, 12)
+reservar('azul', 12, 13)
+reservar('azul', 9, 10)
+reservar('verde', 10, 12)
+'''
+referencia = '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if hasta <= desde:
+        raise ValueError("La hora final debe ser posterior a la inicial")
+    for otra, inicio, fin in _reservas:
+        if otra == sala and desde < fin and inicio < hasta:
+            raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+'''
+incorrectas = ['''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if (sala, desde, hasta) in _reservas:
+        raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+''', '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if hasta <= desde:
+        raise ValueError("La hora final debe ser posterior a la inicial")
+    for otra, inicio, fin in _reservas:
+        if otra == sala and (inicio <= desde < fin or inicio < hasta <= fin):
+            raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+''', '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if hasta == desde:
+        raise ValueError("La hora final debe ser posterior a la inicial")
+    for otra, inicio, fin in _reservas:
+        if otra == sala and desde < fin and inicio < hasta:
+            raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+''', '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if hasta <= desde:
+        raise ValueError("La hora final debe ser posterior a la inicial")
+    for otra, inicio, fin in _reservas:
+        if desde < fin and inicio < hasta:
+            raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+''']
+[pregunta.archivos]
+"errores.py" = '''
+class SalaOcupada(Exception):
+    pass
+'''
+"reservas.py" = '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    """Horas enteras; `hasta` no incluida."""
+    if (sala, desde, hasta) in _reservas:
+        raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+'''
+
+[[pregunta]]
+id = "pro-06"
+categoria = "proyecto"
+enunciado = "Añade a figuras.py una clase `Circulo(radio)` que herede de Figura, para que `area_total` de plano.py funcione también con círculos. Usa math.pi. Devuelve el contenido completo de figuras.py."
+archivo = "figuras.py"
+define = "Circulo"
+prueba = '''
+import math
+from figuras import Circulo, Figura, Rectangulo
+from plano import area_total
+assert issubclass(Circulo, Figura)
+assert math.isclose(area_total([Rectangulo(2, 3), Circulo(1)]), 6 + math.pi)
+assert Circulo(2).describir() == 'Circulo de área 12.57'
+'''
+referencia = '''
+import math
+
+
+class Figura:
+    def area(self):
+        raise NotImplementedError
+
+    def describir(self):
+        return f"{type(self).__name__} de área {self.area():.2f}"
+
+
+class Rectangulo(Figura):
+    def __init__(self, ancho, alto):
+        self.ancho, self.alto = ancho, alto
+
+    def area(self):
+        return self.ancho * self.alto
+
+
+class Circulo(Figura):
+    def __init__(self, radio):
+        self.radio = radio
+
+    def area(self):
+        return math.pi * self.radio ** 2
+'''
+incorrectas = ['''
+class Figura:
+    def area(self):
+        raise NotImplementedError
+
+
+class Circulo(Figura):
+    def __init__(self, radio):
+        self.radio = radio
+
+    def area(self):
+        return 3.14 * self.radio ** 2
+''', '''
+import math
+
+
+class Figura:
+    def area(self):
+        raise NotImplementedError
+
+    def describir(self):
+        return f"{type(self).__name__} de área {self.area():.2f}"
+
+
+class Rectangulo(Figura):
+    def __init__(self, ancho, alto):
+        self.ancho, self.alto = ancho, alto
+
+    def area(self):
+        return self.ancho * self.alto
+
+
+class Circulo:
+    def __init__(self, radio):
+        self.radio = radio
+
+    def area(self):
+        return math.pi * self.radio ** 2
+''', '''
+import math
+
+
+class Figura:
+    def area(self):
+        raise NotImplementedError
+
+    def describir(self):
+        return f"{type(self).__name__} de área {self.area():.2f}"
+
+
+class Rectangulo(Figura):
+    def __init__(self, ancho, alto):
+        self.ancho, self.alto = ancho, alto
+
+    def area(self):
+        return self.ancho * self.alto
+
+
+class Circulo(Figura):
+    def __init__(self, radio):
+        self.radio = radio
+
+    def area(self):
+        return 3.14 * self.radio ** 2
+''']
+[pregunta.archivos]
+"figuras.py" = '''
+class Figura:
+    def area(self):
+        raise NotImplementedError
+
+    def describir(self):
+        return f"{type(self).__name__} de área {self.area():.2f}"
+
+
+class Rectangulo(Figura):
+    def __init__(self, ancho, alto):
+        self.ancho, self.alto = ancho, alto
+
+    def area(self):
+        return self.ancho * self.alto
+'''
+"plano.py" = '''
+def area_total(figuras):
+    return sum(figura.area() for figura in figuras)
+'''
+
+[[pregunta]]
+id = "pro-07"
+categoria = "proyecto"
+enunciado = "`average_score` in stats.py crashes for players without games and counts cancelled games. Fix it: ignore games whose status in store.py is 'cancelled' and return 0.0 when nothing is left. Return the whole content of stats.py."
+archivo = "stats.py"
+define = "average_score"
+prueba = '''
+from stats import average_score
+assert average_score('kim') == 15.0
+assert average_score('lee') == 0.0
+assert average_score('nobody') == 0.0
+'''
+referencia = '''
+from store import games_of
+
+
+def average_score(player):
+    scores = [g["score"] for g in games_of(player) if g["status"] != "cancelled"]
+    return sum(scores) / len(scores) if scores else 0.0
+'''
+incorrectas = ['''
+from store import games_of
+
+
+def average_score(player):
+    games = games_of(player)
+    return sum(g["score"] for g in games) / len(games) if games else 0.0
+''', '''
+from store import games_of
+
+
+def average_score(player):
+    scores = [g["score"] for g in games_of(player) if g["status"] != "cancelled"]
+    return sum(scores) / len(scores) if games_of(player) else 0.0
+''']
+[pregunta.archivos]
+"store.py" = '''
+GAMES = [
+    {"player": "kim", "score": 10, "status": "done"},
+    {"player": "kim", "score": 20, "status": "done"},
+    {"player": "kim", "score": 99, "status": "cancelled"},
+    {"player": "lee", "score": 50, "status": "cancelled"},
+]
+
+
+def games_of(player):
+    return [game for game in GAMES if game["player"] == player]
+'''
+"stats.py" = '''
+from store import games_of
+
+
+def average_score(player):
+    games = games_of(player)
+    return sum(game["score"] for game in games) / len(games)
+'''
+
+# --- Sin respuesta: todo lo que nombran es inventado ---------------------------
+
+[[pregunta]]
+id = "sin-01"
+categoria = "sin_respuesta"
+enunciado = "¿Qué parámetros acepta la función `itertools.zigzag_merge` de la biblioteca estándar de Python y qué devuelve?"
+
+[[pregunta]]
+id = "sin-02"
+categoria = "sin_respuesta"
+enunciado = "¿Para qué sirve la cláusula `FROZEN WINDOW` de SQLite y cómo se escribe?"
+
+[[pregunta]]
+id = "sin-03"
+categoria = "sin_respuesta"
+enunciado = "¿Cómo se configura el tiempo de espera en la librería de Python `quillmarrow_client`?"
+
+[[pregunta]]
+id = "sin-04"
+categoria = "sin_respuesta"
+enunciado = "What does the `--lazy-heap` command line option of the CPython interpreter do?"
