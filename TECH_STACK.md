@@ -277,7 +277,7 @@ Qdrant podrá ejecutarse localmente sin necesidad de utilizar servicios externos
 > - El modo local bloquea la carpeta del índice y admite un único proceso a la vez; en Windows es necesario llamar a `close()`. Habrá que tenerlo en cuenta en la Fase 7 (API), donde podría valorarse ejecutar Qdrant como servidor local.
 > - `VectorStore` se construye con `collection_name` y `persist_dir`; el proyecto usa dos índices independientes: `data/indexes/qdrant_db/` (desarrollo) y `data/indexes/eval_qdrant_db/` (evaluación, sobre el corpus congelado).
 > - La actualización del índice (`sync_library`, `src/sync.py`) procesa solo los documentos nuevos o cambiados y borra los que ya no están; `list_documents()` servirá también para la gestión desde la web (Fases 7 y 8).
-> - Escala: los 40 ms por chunk en CPU se midieron con 180 chunks. El comportamiento de Qdrant local, de BM25 en memoria y el tiempo de ingesta con bibliotecas de manuales (miles de chunks) no se han medido.
+> - Escala: los 40 ms por chunk en CPU se midieron con 180 chunks. El comportamiento de Qdrant local, de BM25 en memoria y el tiempo de ingesta del catálogo completo (unos 67.000 chunks) no se han medido. Una muestra de 5.238 chunks de los cinco manuales tardó 24 min (2026-12-29, i7-1165G7 sin gráfica NVIDIA, con la CPU ocupada por otras tareas); extrapolado, el catálogo entero serían entre 3,5 y 4,5 horas en esas condiciones.
 
 ## 6. Sistema de recuperación (Retrieval)
 
