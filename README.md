@@ -193,6 +193,22 @@ distingue `proyecto:` de `manual:`.
   `credentials_form.py` se lee, y un secreto escrito dentro del código también.
 - Tampoco se leen enlaces que salgan de la carpeta, binarios ni archivos de más de 300 KB.
 
+Cuando el código preguntado importa algo de otro archivo del proyecto, el asistente
+recibe además las firmas y descripciones de lo que usa (el código entero solo si
+sobra sitio) y los nombres de lo que importa de fuera, que no se lee.
+
+Para ver de qué depende un archivo y quién depende de él, sin usar el modelo, desde
+la carpeta del proyecto:
+
+``` bash
+uv run --project C:/ruta/local-llm-rag dependencias tienda/precios.py
+```
+
+`--profundidad 1` deja solo lo directo y `--proyecto` indica otra carpeta. Se leen
+los `import` del código, sin ejecutarlo: no se ven los que se arman al vuelo
+(`importlib`) ni se cuenta el `__init__.py` que Python ejecuta de paso al importar un
+submódulo.
+
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
 
