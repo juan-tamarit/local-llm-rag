@@ -21,6 +21,7 @@ local-llm-rag/
 ├── scripts/                     # Utilidades ejecutables con `uv run python -m scripts.<nombre>`
 │   ├── download_models.py       # Descarga por adelantado de los modelos que falten en models/
 │   ├── model.py                 # Enseña el modelo en uso y los instalados, o cambia de modelo
+│   ├── manuals.py               # Enseña el catálogo de manuales oficiales o descarga los elegidos (--docs-dir)
 │   ├── ingest.py                # Pone al día el índice con la carpeta de documentos (--docs-dir, --index-dir, --collection, --prune)
 │   ├── dump_chunks.py           # Vuelca los chunks de un índice a jsonl (referencia para anclar el dataset de evaluación)
 │   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
@@ -33,6 +34,7 @@ local-llm-rag/
 ├── src/
 │   ├── model_paths.py           # Configuración ([modelos]): leer, validar y guardar en config.local.toml; local_model_path(): carpeta en models/, descargando si falta
 │   ├── model_choice.py          # installed_models(), set_model() e is_same_model(): consultar y cambiar el modelo desde cualquier cliente
+│   ├── manuals.py               # CATALOG y download_manual(): manuales oficiales, uno por carpeta
 │   ├── sync.py                  # sync_library(): indexa solo lo nuevo o cambiado y borra lo que ya no está
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
 │   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
@@ -83,6 +85,7 @@ local-llm-rag/
     ├── test_model_choice.py     # Consulta y cambio de modelo (Ollama simulado)
     ├── test_ollama.py           # Motor Ollama contra un servidor simulado, elección de motor y límites
     ├── test_ingestion.py        # Lectores, pipeline, rutas relativas, document_id estable y fábrica
+    ├── test_manuals.py          # Descarga de manuales (sin red)
     ├── test_sync.py             # Actualización de la biblioteca (embedder simulado, Qdrant en carpeta temporal)
     ├── test_processing.py       # Pruebas del módulo de procesamiento
     ├── test_embeddings.py       # Pruebas de embeddings y almacén vectorial (Qdrant)

@@ -122,6 +122,19 @@ Con Transformers sirven los modelos de chat de Hugging Face cuya plantilla admit
 mensajes de sistema, como los Qwen, con pesos `.safetensors` o `.bin` (los que
 solo traen GGUF se rechazan). Se descargan en `models/`.
 
+## Descargar manuales oficiales
+
+``` bash
+uv run python -m scripts.manuals                  # catálogo, con idioma y licencia
+uv run python -m scripts.manuals python react     # descarga los elegidos
+uv run python -m scripts.ingest                   # los indexa
+```
+
+Hay manuales de Python, TypeScript, JavaScript, React y PostgreSQL, todos en
+inglés. Se guardan en `data/documents/manuales/`, uno por carpeta, y no se suben
+al repositorio. Repetir la descarga actualiza el manual; si falla, se queda el que
+había. Para quitar uno, borra su carpeta y vuelve a ejecutar la ingesta.
+
 ## Actualizar la biblioteca
 
 Copia tus documentos en `data/documents/`, mejor con una subcarpeta por fuente, y
