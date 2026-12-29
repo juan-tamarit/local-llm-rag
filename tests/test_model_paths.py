@@ -161,7 +161,19 @@ def test_un_corte_al_guardar_no_deja_el_archivo_a_medias(repo, monkeypatch):
         raise OSError("corte")
 
     monkeypatch.setattr(model_paths.os, "replace", cut)
-    with pytest.raises(OSError):
+    with pytest.raises(RuntimeError, match="No se pudo guardar.*corte"):
+        model_paths.save_local_settings({"generador": "nuevo:1b"})
+    assert local.read_bytes() == before
+    assert [file.name for file in repo.iterdir()] == ["config.local.toml"]
+
+
+def test_un_cambio_que_perderia_ajustes_no_se_guarda(repo, monkeypatch):
+    local = repo / "config.local.toml"
+    local.write_text('[modelos]\ncontexto = 2048\n', encoding="utf-8")
+    before = local.read_bytes()
+    monkeypatch.setattr(model_paths, "_with_settings",
+                        lambda text, changes: '[modelos]\ngenerador = "nuevo:1b"\n')
+    with pytest.raises(ValueError, match="Edítalo a mano"):
         model_paths.save_local_settings({"generador": "nuevo:1b"})
     assert local.read_bytes() == before
 

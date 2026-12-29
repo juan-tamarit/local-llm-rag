@@ -7,7 +7,7 @@
 import argparse
 import sys
 
-from src.model_choice import installed_models, set_model
+from src.model_choice import installed_models, is_same_model, set_model
 from src.model_paths import ENGINES, generator_engine, generator_model
 
 
@@ -18,7 +18,8 @@ def show(engine: str | None) -> None:
     print(f"Instalados para {engine}:")
     models = installed_models(engine)
     for model in models:
-        mark = "*" if (engine, model.name) == (current_engine, current) else " "
+        in_use = engine == current_engine and is_same_model(model.name, current)
+        mark = "*" if in_use else " "
         print(f" {mark} {model.name}  {model.size / 1e9:.1f} GB")
     if not models:
         print("   ninguno")

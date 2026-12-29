@@ -30,6 +30,16 @@ def installed_models(engine: str) -> list[InstalledModel]:
     return models
 
 
+def is_same_model(name: str, other: str) -> bool:
+    """Si dos nombres son el mismo modelo: sin etiqueta es ":latest" y da igual la mayúscula."""
+    return _full_name(name) == _full_name(other)
+
+
+def _full_name(name: str) -> str:
+    has_tag = ":" in name.rsplit("/", 1)[-1]
+    return (name if has_tag else f"{name}:latest").lower()
+
+
 def set_model(name: str, engine: str | None = None,
               on_progress: model_paths.ProgressCallback = lambda *progress: None) -> None:
     """Cambia el modelo (y el motor, si se indica), descargándolo antes si falta.
@@ -44,9 +54,13 @@ def set_model(name: str, engine: str | None = None,
         changes["motor"] = engine
     if engine not in (None, *model_paths.ENGINES):
         raise ValueError(f"Motor desconocido: '{engine}'.")
-    model_paths.model_settings()  # una configuración mal escrita se avisa antes de descargar
+    # Una configuración mal escrita o que no se sabe cambiar se avisa antes de descargar.
+    model_paths.model_settings()
+    model_paths.preview_local_settings(changes)
     if (engine or model_paths.generator_engine()) == "ollama":
         _ensure_in_ollama(name, on_progress)
+    elif is_same_model(name, model_paths.EMBEDDING_MODEL):
+        raise ValueError(_not_a_generator(name))
     else:
         model_paths.local_model_path(name, on_progress)
     model_paths.save_local_settings(changes)
@@ -58,13 +72,15 @@ def _ensure_in_ollama(name: str, on_progress: model_paths.ProgressCallback) -> N
         ollama.pull_model(name, on_progress)
         model = _find(name)
     if model and not _generates(model):
-        raise ValueError(f"'{name}' no genera texto: es, por ejemplo, un modelo de embeddings.")
+        raise ValueError(_not_a_generator(name))
+
+
+def _not_a_generator(name: str) -> str:
+    return f"'{name}' no genera texto: es, por ejemplo, un modelo de embeddings."
 
 
 def _find(name: str) -> InstalledModel | None:
-    # Sin etiqueta, Ollama entiende ":latest".
-    full_name = name if ":" in name.rsplit("/", 1)[-1] else f"{name}:latest"
-    return next((m for m in _ollama_models() if m.name in (name, full_name)), None)
+    return next((m for m in _ollama_models() if is_same_model(m.name, name)), None)
 
 
 def _ollama_models() -> list[InstalledModel]:

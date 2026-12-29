@@ -45,6 +45,26 @@ def test_la_orden_ensena_el_modelo_en_uso_y_los_instalados(repo, ollama, capsys)
         " * comun:1b  1.9 GB\n   otro:latest  0.0 GB\n")
 
 
+@pytest.mark.parametrize("name", ["otro", "OTRO:latest"])
+def test_la_lista_marca_el_modelo_en_uso_aunque_se_escriba_de_otra_forma(
+        repo, ollama, capsys, name):
+    model_choice.set_model(name)
+    command.main([])
+    assert " * otro:latest" in capsys.readouterr().out
+    assert ollama == []
+
+
+@pytest.mark.parametrize("name, engine, message", [
+    ("  ", None, "Indica el nombre"),
+    ("otro", "desconocido", "Motor desconocido"),
+    (model_paths.EMBEDDING_MODEL, "transformers", "no genera texto"),
+])
+def test_una_eleccion_que_no_vale_se_rechaza_sin_guardar(repo, ollama, name, engine, message):
+    with pytest.raises(ValueError, match=message):
+        model_choice.set_model(name, engine)
+    assert not (repo / "config.local.toml").exists()
+
+
 def test_un_modelo_instalado_se_elige_sin_descargar(repo, ollama):
     model_choice.set_model("otro")
     assert model_paths.generator_model() == "otro"
@@ -71,9 +91,14 @@ def test_si_el_cambio_falla_se_mantiene_el_modelo_anterior(repo, ollama, name, m
     assert (repo / "config.local.toml").read_bytes() == before
 
 
-def test_una_configuracion_mal_escrita_se_avisa_antes_de_descargar(repo, ollama):
-    (repo / "config.local.toml").write_text("[modelo]", encoding="utf-8")
-    with pytest.raises(ValueError, match="no se reconoce"):
+@pytest.mark.parametrize("local, message", [
+    ("[modelo]", "no se reconoce"),
+    ('modelos = {generador = "viejo:1b"}', "Edítalo a mano"),
+])
+def test_una_configuracion_que_no_se_puede_cambiar_se_avisa_antes_de_descargar(
+        repo, ollama, local, message):
+    (repo / "config.local.toml").write_text(local, encoding="utf-8")
+    with pytest.raises(ValueError, match=message):
         model_choice.set_model("nuevo:1b", "ollama")
     assert ollama == []
 
@@ -86,6 +111,7 @@ def test_cambiar_de_motor_guarda_los_dos_ajustes(repo, monkeypatch):
 
     monkeypatch.setattr(model_paths, "local_model_path", download)
     download(model_paths.EMBEDDING_MODEL, None)
+    download("org/a-medias.parcial", None)
     model_choice.set_model("org/modelo", "transformers")
     assert model_paths.generator_engine() == "transformers"
     assert model_paths.generator_model() == "org/modelo"

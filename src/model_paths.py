@@ -56,6 +56,23 @@ def model_settings() -> dict:
 def save_local_settings(changes: dict) -> None:
     """Cambia ajustes de [modelos] en config.local.toml sin tocar el resto del archivo."""
     path = ROOT / "config.local.toml"
+    updated = preview_local_settings(changes)
+    # Se sustituye de golpe: un corte no lo deja a medias.
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        temporary.write_bytes(updated.encode("utf-8"))
+        os.replace(temporary, path)
+    except OSError as exc:
+        temporary.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"No se pudo guardar {path.name}. Comprueba que no sea de solo lectura ni lo "
+            f"tenga abierto otro programa. Detalle: {exc}"
+        ) from exc
+
+
+def preview_local_settings(changes: dict) -> str:
+    """Cómo quedaría config.local.toml; ValueError si no se puede cambiar sin estropearlo."""
+    path = ROOT / "config.local.toml"
     before = _read_config(path.name)
     text = path.read_bytes().decode("utf-8") if path.is_file() else ""
     updated = _with_settings(text, changes)
@@ -69,10 +86,7 @@ def save_local_settings(changes: dict) -> None:
             f"No se puede cambiar {path.name} sin estropearlo. Edítalo a mano: "
             "cada ajuste en su línea, debajo de [modelos]."
         )
-    # Se sustituye de golpe: un corte no lo deja a medias.
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_bytes(updated.encode("utf-8"))
-    os.replace(temporary, path)
+    return updated
 
 
 def _with_settings(text: str, changes: dict) -> str:
