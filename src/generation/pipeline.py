@@ -25,8 +25,9 @@ class RAGGenerator:
         self.counter = counter
         self.config = config
 
-    def _prepare(self, question: str, mode: Mode, history: list[Exchange] | None,
-                 filters: dict | None):
+    def prepare(self, question: str, mode: Mode = Mode.CONSULTANT,
+                history: list[Exchange] | None = None, filters: dict | None = None):
+        """El prompt que se enviaría al modelo, sin generar nada."""
         question = question.strip()
         if not question:
             raise ValueError("La pregunta está vacía.")
@@ -41,7 +42,7 @@ class RAGGenerator:
     def answer(self, question: str, mode: Mode = Mode.CONSULTANT,
                history: list[Exchange] | None = None,
                filters: dict | None = None) -> GenerationResult:
-        parts = self._prepare(question, mode, history, filters)
+        parts = self.prepare(question, mode, history, filters)
         text = self.llm.generate(parts.messages, max_new_tokens=parts.max_new_tokens)
         return build_result(text, parts.context_chunks)
 
@@ -49,7 +50,7 @@ class RAGGenerator:
                       history: list[Exchange] | None = None,
                       filters: dict | None = None) -> Iterator[tuple[str, object]]:
         """Emite ("token", str) y, al final, ("done", GenerationResult). Pensado para SSE (Fase 7)."""
-        parts = self._prepare(question, mode, history, filters)
+        parts = self.prepare(question, mode, history, filters)
         pieces: list[str] = []
         for piece in self.llm.generate_stream(parts.messages, max_new_tokens=parts.max_new_tokens):
             pieces.append(piece)

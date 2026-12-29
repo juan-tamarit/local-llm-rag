@@ -18,10 +18,10 @@ import re
 from pathlib import Path
 
 from src.evaluation import programming
-from src.generation.base import Mode
 from src.generation.engine import load_generator
 from src.generation.pipeline import RAGGenerator
-from src.generation.prompts import build_system_prompt
+from src.generation.ollama import list_models
+from src.model_choice import is_same_model
 from src.model_paths import generator_engine
 
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
@@ -48,22 +48,38 @@ def _digest(value) -> str:
 
 
 def open_manuals(index_dir: str, collection: str):
-    """(recuperador, huella, descripción, almacén que hay que cerrar) del índice de manuales."""
-    # Qdrant crearía uno vacío en cualquier carpeta: se comprueba antes de abrir.
-    if not (Path(index_dir) / "meta.json").is_file():
+    """(recuperador, descripción, almacén que hay que cerrar) del índice de manuales."""
+    # Qdrant crearía el índice o la colección que no existan: se comprueba antes de abrir.
+    meta = Path(index_dir) / "meta.json"
+    if not meta.is_file():
         raise SystemExit(f"No hay ningún índice en {index_dir}. Créalo con scripts.ingest o "
                          "quita --index-dir para medir solo sin manuales.")
-    from src.embeddings.embedder import Embedder
+    collections = json.loads(meta.read_text(encoding="utf-8"))["collections"]
+    if collection not in collections:
+        raise SystemExit(f"El índice de {index_dir} no tiene la colección '{collection}'. "
+                         f"Tiene: {', '.join(collections) or 'ninguna'}.")
     from src.embeddings.vector_store import VectorStore
-    from src.retrieval.hybrid import HybridRetriever
 
-    store = VectorStore(collection_name=collection, persist_dir=index_dir)
+    try:
+        store = VectorStore(collection_name=collection, persist_dir=index_dir)
+    except RuntimeError as exc:
+        raise SystemExit(f"No se puede abrir el índice de {index_dir}. Si lo tiene abierto otro "
+                         f"programa, ciérralo y repite la orden.\nDetalle: {exc}")
     documents = store.list_documents()
     if not documents:
         store.close()
         raise SystemExit(f"El índice de {index_dir} no tiene nada en la colección '{collection}'.")
     description = f"{index_dir} ({len(documents)} documentos, {store.count()} fragmentos)"
-    return HybridRetriever(Embedder(), store), _digest(documents), description, store
+    from src.embeddings.embedder import Embedder
+    from src.retrieval.hybrid import HybridRetriever
+
+    return HybridRetriever(Embedder(), store), description, store
+
+
+def model_digest(model_name: str) -> str | None:
+    """La versión del modelo en Ollama: una misma etiqueta puede actualizarse."""
+    return next((m.get("digest") for m in list_models()
+                 if is_same_model(m["name"], model_name)), None)
 
 
 def main() -> None:
@@ -74,23 +90,28 @@ def main() -> None:
         raise SystemExit(f"No existen las preguntas: {', '.join(sorted(unknown))}")
 
     llm, counter, config = load_generator()
-    settings = {"modelo": llm.model_name, "motor": generator_engine(),
+    engine = generator_engine()
+    settings = {"modelo": llm.model_name, "motor": engine,
                 "contexto": config.max_context_tokens, "respuesta": config.max_new_tokens}
-    # Cambiar el modelo, los límites, el prompt o las preguntas empieza otra medición.
-    key = _digest([settings, build_system_prompt(Mode.PROGRAMMER), questions])
+    if engine == "ollama":
+        try:
+            settings["version"] = model_digest(llm.model_name)
+        except RuntimeError as exc:
+            raise SystemExit(str(exc))
+    # Cada modelo y cada límite tienen su archivo; lo demás se comprueba respuesta a respuesta.
     name = re.sub(r"[^\w.-]+", "-", llm.model_name)
-    path = Path(args.out_dir) / f"programacion_{name}_{key}.json"
+    path = Path(args.out_dir) / f"programacion_{name}_{_digest(settings)}.json"
 
     run = {"ajustes": settings, "manuales": "", "respuestas": {}}
     if path.is_file():
         run = json.loads(path.read_text(encoding="utf-8"))
         print(f"Se continúa la medición guardada en {path}")
 
-    generators = {"sin": (RAGGenerator(NoManuals(), llm, counter, config), None)}
+    generators = {"sin": RAGGenerator(NoManuals(), llm, counter, config)}
     store = None
     if args.index_dir:
-        retriever, index, run["manuales"], store = open_manuals(args.index_dir, args.collection)
-        generators["con"] = (RAGGenerator(retriever, llm, counter, config), index)
+        retriever, run["manuales"], store = open_manuals(args.index_dir, args.collection)
+        generators["con"] = RAGGenerator(retriever, llm, counter, config)
     else:
         run["manuales"] = "no se indicó ningún índice (--index-dir): «con manuales» no está medido"
         print(f"Aviso: {run['manuales']}.")
@@ -108,8 +129,11 @@ def main() -> None:
             store.close()
 
     report = programming.build_report(chosen, run, generators)
-    path.with_suffix(".md").write_text(report, encoding="utf-8")
-    print(f"\n{report}\nDetalle de cada respuesta: {path}\nInforme: {path.with_suffix('.md')}")
+    # Una medición a medias no pisa el informe de la completa.
+    suffix = "_parcial" if args.ids else "" if args.index_dir else "_sin_manuales"
+    report_path = path.with_name(f"{path.stem}{suffix}.md")
+    report_path.write_text(report, encoding="utf-8")
+    print(f"\n{report}\nDetalle de cada respuesta: {path}\nInforme: {report_path}")
 
 
 if __name__ == "__main__":

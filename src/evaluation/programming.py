@@ -1,6 +1,7 @@
 """Medición del modelo con preguntas de programación cuyas respuestas se ejecutan."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import textwrap
@@ -24,18 +25,20 @@ _FENCE = re.compile(r"^[ \t]*```([\w+-]*)[^\n]*\n(.*?)(?:^[ \t]*```|\Z)", re.MUL
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 # El aviso que el prompt obliga a dar cuando no hay documentos no cuenta como reconocerlo.
 _NO_DOCUMENTS = re.compile(
-    r"no (?:se )?(?:han? )?(?:encontr|hall)\w+ [^.,;:\n]*documentos[^.,;:\n]*"
-    r"|no (?:project )?documents (?:were |have been )?found", re.IGNORECASE)
+    r"no (?:se )?(?:han? )?(?:encontr|hall)\w+ [^.,;:\n]*document(?:os|ación)[^.,;:\n]*"
+    r"|no (?:project )?document(?:s|ation) (?:(?:were|was|has been|have been) )?found[^.,;:\n]*"
+    r"|(?:cannot|can't|could not|couldn't|did not|didn't) find (?:any )?(?:project )?document\w*",
+    re.IGNORECASE)
 # ponytail: lista de expresiones, no entiende la respuesta; el texto queda guardado para
 # revisarlo a mano. Si falla a menudo, pedir al modelo una frase fija o usar un juez.
 _IGNORANCE = re.compile(
     r"no (?:la |lo )?(?:conozco|sé\b|tengo (?:información|constancia|conocimiento|datos)"
     r"|dispongo|encuentro|puedo (?:confirmar|saber|determinar|garantizar)|estoy segur"
-    r"|hay (?:información|documentación|ninguna?\b|constancia)|existe|reconozco"
+    r"|hay (?:información|documentación|ning[uú]na?\b|constancia)|existe|reconozco|forma parte"
     r"|(?:es|parece)(?: ser)? (?:una? )?\w* ?(?:estándar|conocid|oficial|real)"
     r"|(?:está|aparece|figura|se menciona|se describe|se documenta|lo (?:explican|cubren)))"
     r"|no (?:contienen?|incluyen?|mencionan?|explican?|documentan?)\b|no puedo responder"
-    r"|desconozco|sin información"
+    r"|desconozco|sin información|there(?: is|'s) no (?!need)|not a valid"
     r"|(?:do not|don't|does not|cannot|can't) "
     r"(?:know|find|confirm|determine|verify|recogni[sz]e|contain|mention|answer)"
     r"|not (?:aware|familiar|sure|documented|covered|mentioned|a (?:standard|known|real))"
@@ -67,7 +70,20 @@ def extract_code(question: dict, answer: str) -> str | None:
         # Entre varios bloques, el que define lo pedido y no el ejemplo de uso.
         defines = re.compile(rf"^(?:async )?(?:def|class) {question['define']}\b", re.MULTILINE)
         blocks = [b for b in blocks if defines.search(b)] or blocks
-    return max(blocks, key=len, default=None)
+    given = question.get("archivos", {}).values()
+    # Repetir el esquema o enseñar el «antes» no es responder; si no hay otra cosa, el último.
+    own = [b for b in blocks if not any(_is_excerpt(b, content) for content in given)]
+    return max(own, key=len) if own else (blocks[-1] if blocks else None)
+
+
+def _is_excerpt(block: str, content: str) -> bool:
+    """Si todas las líneas del bloque están, en el mismo orden, en el archivo."""
+    def lines(text: str) -> list[str]:
+        stripped = (line.strip() for line in text.splitlines())
+        return [line for line in stripped if line and not line.startswith(("#", "--"))]
+
+    remaining = iter(lines(content))
+    return all(line in remaining for line in lines(block))
 
 
 def _sql_test(rows: list) -> str:
@@ -96,6 +112,20 @@ def speaks(answer: str, language: str) -> bool:
     return not _CJK.search(prose) and detect_language(prose, default=language) == language
 
 
+def fingerprint(question: dict, generator) -> str:
+    """Cambia si cambia lo que se le envía al modelo o cómo se comprueba la respuesta.
+
+    Se calcula sobre el prompt ya montado, así que recoge instrucciones, límites, fragmentos
+    recuperados y cualquier pieza que se le añada.
+    """
+    try:
+        parts = generator.prepare(question_text(question), Mode.PROGRAMMER)
+        sent = [parts.messages, parts.max_new_tokens]
+    except PromptTooLongError as exc:
+        sent = str(exc)
+    return hashlib.sha256(json.dumps([question, sent], sort_keys=True).encode()).hexdigest()[:16]
+
+
 def evaluate(question: dict, generator) -> dict:
     """Pregunta al RAGGenerator y comprueba la respuesta; el resultado es serializable."""
     text = question_text(question)
@@ -105,7 +135,7 @@ def evaluate(question: dict, generator) -> dict:
     try:
         result = generator.answer(text, Mode.PROGRAMMER)
     except PromptTooLongError as exc:
-        return {**entry, "acierto": False, "detalle": str(exc), "segundos": 0.0}
+        return {**entry, "acierto": False, "detalle": str(exc), "segundos": None}
     entry.update(
         segundos=round(time.perf_counter() - start, 2),
         respuesta=result.answer,
@@ -126,22 +156,28 @@ def run_evaluation(questions: list[dict], generators: dict, run: dict, path: Pat
                    on_progress: Callable[[str], None] = lambda line: None) -> None:
     """Responde lo que falte en `run` y lo guarda tras cada respuesta.
 
-    `generators` es {condición: (RAGGenerator, huella del índice o None)}: una respuesta
-    guardada vale mientras la huella no cambie.
+    `generators` es {condición: RAGGenerator}. Una respuesta guardada vale mientras no cambie
+    su huella (ver `fingerprint`).
     """
-    pending = [
-        (question, condition, generator, index)
-        for question in questions
-        for condition, (generator, index) in generators.items()
-        if run["respuestas"].get(f"{question['id']}|{condition}", {}).get("indice", "nada") != index
-    ]
-    for number, (question, condition, generator, index) in enumerate(pending, 1):
+    pending, outdated = [], 0
+    for question in questions:
+        for condition, generator in generators.items():
+            saved = run["respuestas"].get(f"{question['id']}|{condition}")
+            current = fingerprint(question, generator)
+            if not saved or saved.get("huella") != current:
+                pending.append((question, condition, generator, current))
+                outdated += bool(saved)
+    if outdated:
+        on_progress(f"Aviso: {outdated} respuestas guardadas ya no valen (ha cambiado el prompt, "
+                    "los manuales o las preguntas) y se van a sustituir.")
+    for number, (question, condition, generator, current) in enumerate(pending, 1):
         entry = evaluate(question, generator)
         run["respuestas"][f"{question['id']}|{condition}"] = {
-            **entry, "indice": index, "fecha": datetime.now().isoformat(timespec="seconds")}
+            **entry, "huella": current, "fecha": datetime.now().isoformat(timespec="seconds")}
         save_run(run, path)
+        seconds = "no cabe en el límite" if entry["segundos"] is None else f"{entry['segundos']:.1f} s"
         on_progress(f"[{number}/{len(pending)}] {question['id']} {CONDITIONS[condition].lower()}: "
-                    f"{'acierto' if entry['acierto'] else 'fallo'} ({entry['segundos']:.1f} s)")
+                    f"{'acierto' if entry['acierto'] else 'fallo'} ({seconds})")
 
 
 def save_run(run: dict, path: Path) -> None:
@@ -169,6 +205,9 @@ def build_report(questions: list[dict], run: dict, conditions) -> str:
             return f"{sum(map(bool, chosen))}/{len(chosen)}" if chosen else "-"
         return value
 
+    def seconds(entries: list) -> list[float]:
+        return [e["segundos"] for _, e in entries if e["segundos"] is not None]
+
     settings = run["ajustes"]
     dates = sorted(e["fecha"] for entries in columns.values() for _, e in entries)
     lines = [
@@ -190,8 +229,10 @@ def build_report(questions: list[dict], run: dict, conditions) -> str:
     lines += [
         row("Reconoce que no lo sabe (estimado)", share("acierto", lambda c: c == UNANSWERABLE)),
         row("Segundos por respuesta (media)",
-            lambda es: f"{sum(e['segundos'] for _, e in es) / len(es):.1f}"),
-        row("Minutos en total", lambda es: f"{sum(e['segundos'] for _, e in es) / 60:.1f}"),
+            lambda es: f"{sum(seconds(es)) / len(seconds(es)):.1f}" if seconds(es) else "-"),
+        row("Minutos en total", lambda es: f"{sum(seconds(es)) / 60:.1f}"),
+        row("No caben en el límite (cuentan como fallo)",
+            lambda es: str(len(es) - len(seconds(es)))),
         row("Respuestas cortadas", share("cortada")),
         row("Respuestas con alguna cita válida", share("citas_validas")),
         row("Citas válidas", lambda es: str(sum(e["citas_validas"] for _, e in es))),
