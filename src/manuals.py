@@ -3,6 +3,7 @@
 La versión nueva se prepara en una carpeta oculta (la ingesta las ignora) y solo sustituye a
 la anterior cuando está completa. De los archivos descargados no se ejecuta nada: solo se
 escriben las páginas de documentación, siempre dentro de la carpeta del manual.
+Solo se sustituye una carpeta que haya creado la descarga y en la que no se haya añadido nada.
 """
 import re
 import shutil
@@ -10,13 +11,19 @@ import tarfile
 import tempfile
 import urllib.request
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Callable, Iterator, Optional, Tuple
 from urllib.parse import urljoin
 
 USER_AGENT = "docs-downloader"
 TIMEOUT_SECONDS = 60
+# Holgados: hoy la descarga mayor ronda los 60 MB y ningún manual pasa de 20 MB de páginas.
+MAX_DOWNLOAD_BYTES = 1024**3
+MAX_PAGES_BYTES = 200 * 1024**2
+# Lista lo que escribió la descarga. Sin extensión, así que la ingesta no la lee.
+MARK = ".manual-descargado"
 
 
 class DownloadError(Exception):
@@ -32,11 +39,18 @@ class Manual:
     # Recibe la ruta de un archivo dentro del comprimido (sin su primera carpeta) y devuelve
     # con qué ruta guardarlo, o None si no es una página de documentación.
     page: Callable[[str], Optional[str]] = lambda path: None
+    # Con menos se entiende que la fuente ha cambiado y no se sustituye lo que hubiera.
+    min_pages: int = 1
+    min_bytes: int = 0  # solo para el PDF
 
 
 def _open(url: str):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    return urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS)
+    response = urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS)
+    if not response.url.startswith("https://"):  # una redirección puede quitar el cifrado
+        response.close()
+        raise DownloadError(f"La descarga acaba en una dirección sin https: {response.url}")
+    return response
 
 
 def _find_link(page_url: str, pattern: str) -> str:
@@ -61,6 +75,27 @@ def _branch_archive(repository: str, branch: str) -> Callable[[], str]:
     return lambda: f"https://codeload.github.com/{repository}/tar.gz/refs/heads/{branch}"
 
 
+def _python_page(path: str) -> Optional[str]:
+    """Los textos, menos el índice general y las novedades con su changelog."""
+    if not path.endswith(".txt") or path == "contents.txt" or path.startswith("whatsnew/"):
+        return None
+    return f"{path[:-4]}.md"
+
+
+def _typescript_page(path: str) -> Optional[str]:
+    """La documentación en inglés, menos las notas de cada versión."""
+    if "/release-notes/" in path:
+        return None
+    return _markdown_under("packages/documentation/copy/en/")(path)
+
+
+def _react_page(path: str) -> Optional[str]:
+    """Las secciones "learn" y "reference", que conservan su nombre."""
+    if not _markdown_under("src/content/learn/", "src/content/reference/")(path):
+        return None
+    return path.removeprefix("src/content/")
+
+
 CATALOG = {
     "python": Manual(
         title="Python 3",
@@ -70,34 +105,32 @@ CATALOG = {
                                   r'href="(archives/[^"]*docs-text\.zip)"'),
         # La versión en texto conserva enteras las líneas de código; el lector de HTML las
         # parte en una línea por palabra. Se guarda como .md para que haya quien la lea.
-        # Fuera el índice general y las novedades con su changelog: mucho texto y nada que consultar.
-        page=lambda path: f"{path[:-4]}.md"
-        if path.endswith(".txt") and path != "contents.txt" and not path.startswith("whatsnew/") else None,
+        page=_python_page,
+        min_pages=260,
     ),
     "typescript": Manual(
         title="TypeScript",
         language="inglés",
         license="CC BY 4.0; ejemplos de código, MIT",
         source=_branch_archive("microsoft/TypeScript-Website", "v2"),
-        # Fuera las notas de cada versión.
-        page=lambda path: None if "/release-notes/" in path
-        else _markdown_under("packages/documentation/copy/en/")(path),
+        page=_typescript_page,
+        min_pages=45,
     ),
     "javascript": Manual(
         title="JavaScript (MDN)",
         language="inglés",
-        license="CC BY-SA 2.5",
+        license="CC BY-SA 2.5; ejemplos de código, CC0 (MIT los anteriores al 20-08-2010)",
         source=_branch_archive("mdn/content", "main"),
         page=_markdown_under("files/en-us/web/javascript/"),
+        min_pages=650,
     ),
     "react": Manual(
         title="React",
         language="inglés",
         license="CC BY 4.0",
         source=_branch_archive("reactjs/react.dev", "main"),
-        # El nombre de la sección se conserva: "learn" y "reference".
-        page=lambda path: path.removeprefix("src/content/")
-        if _markdown_under("src/content/learn/", "src/content/reference/")(path) else None,
+        page=_react_page,
+        min_pages=90,
     ),
     "postgresql": Manual(
         title="PostgreSQL",
@@ -106,6 +139,7 @@ CATALOG = {
         # El PDF de la versión marcada como actual, no el de una beta.
         source=lambda: _find_link("https://www.postgresql.org/docs/",
                                   r'/docs/current/.*?href="([^"]*-A4\.pdf)"'),
+        min_bytes=7_000_000,
     ),
 }
 
@@ -124,39 +158,88 @@ def download_manual(name: str, library_dir: Path) -> int:
         library_dir.mkdir(parents=True, exist_ok=True)
         if backup.exists() and not target.exists():  # un corte en mitad de la sustitución
             backup.rename(target)
-        with tempfile.TemporaryDirectory(prefix=".descarga-", dir=library_dir) as staging:
+        _check_replaceable(target)
+        for orphan in library_dir.glob(f".descarga-{name}-*"):  # de un cierre brusco
+            shutil.rmtree(orphan, ignore_errors=True)
+        with tempfile.TemporaryDirectory(
+            prefix=f".descarga-{name}-", dir=library_dir, ignore_cleanup_errors=True
+        ) as staging:
             url = manual.source()
             downloaded = Path(staging, "original")
             _fetch(url, downloaded)
             new = Path(staging, "manual")
             new.mkdir()
             if url.endswith(".pdf"):
-                pages = _keep_pdf(downloaded, new / url.rsplit("/", 1)[1])
+                # Nombre fijo: el del enlace no es de fiar y cambia con cada versión.
+                pages = _keep_pdf(downloaded, new / f"{name}.pdf", manual.min_bytes)
             else:
                 pages = _extract_pages(downloaded, new, manual.page)
-            if not pages:
-                raise DownloadError("Lo descargado no contiene páginas de documentación")
-            _replace(target, new, backup)
+                if pages < manual.min_pages:
+                    raise _source_changed(f"solo trae {pages} páginas y se esperaban al menos {manual.min_pages}")
+            (new / MARK).write_text("\n".join(_files(new)), encoding="utf-8")
+            _check_replaceable(target)  # pueden haber añadido algo mientras se descargaba
+            _replace(target, new, backup, Path(staging, "anterior"))
     except DownloadError:
         raise
+    except PermissionError as exc:
+        raise DownloadError(f"{exc}\nCierra los programas que tengan abiertos archivos de {target} y repite.") from exc
     # Red, disco o un archivo dañado: cada biblioteca lanza lo suyo.
     except Exception as exc:
         raise DownloadError(str(exc) or type(exc).__name__) from exc
     return pages
 
 
+def _files(folder: Path) -> list:
+    return sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*") if path.is_file())
+
+
+def _check_replaceable(target: Path) -> None:
+    """Sustituir la carpeta del manual no puede borrar nada que haya puesto otro."""
+    present = set(_files(target))
+    if not present and (target.is_dir() or not target.exists()):
+        return
+    mark = target / MARK
+    if not mark.is_file():
+        raise DownloadError(f"{target} ya existe y no la ha creado esta orden, así que no se toca. "
+                            "Muévela o cámbiale el nombre y repite.")
+    added = sorted(present - set(mark.read_text(encoding="utf-8").splitlines()) - {MARK})
+    if added:
+        listed = ", ".join(added[:5]) + (f" y {len(added) - 5} más" if len(added) > 5 else "")
+        raise DownloadError(f"En {target} hay archivos que no son de la descarga y se perderían: {listed}. "
+                            "Sácalos de esa carpeta y repite.")
+
+
+def _source_changed(detail: str) -> DownloadError:
+    return DownloadError(f"La fuente parece haber cambiado: {detail}. No se guarda y se conserva la versión anterior.")
+
+
+def _copy(source, destination: Path, limit: int) -> int:
+    """Copia `source` en `destination` sin pasar de `limit` bytes y devuelve los copiados."""
+    copied = 0
+    with destination.open("wb") as file:
+        while block := source.read(1024 * 1024):
+            copied += len(block)
+            if copied > limit:
+                raise DownloadError("Lo descargado es demasiado grande")
+            file.write(block)
+    return copied
+
+
 def _fetch(url: str, destination: Path) -> None:
-    with _open(url) as response, destination.open("wb") as file:
-        shutil.copyfileobj(response, file)
+    with _open(url) as response:
+        received = _copy(response, destination, MAX_DOWNLOAD_BYTES)
         expected = response.headers.get("Content-Length")
-    if expected is not None and destination.stat().st_size != int(expected):
+    if expected is not None and received != int(expected):
         raise DownloadError("La descarga se ha cortado")
 
 
-def _keep_pdf(downloaded: Path, destination: Path) -> int:
+def _keep_pdf(downloaded: Path, destination: Path, min_bytes: int) -> int:
     with downloaded.open("rb") as file:
         if file.read(5) != b"%PDF-":
             raise DownloadError("Lo descargado no es un PDF")
+    size = downloaded.stat().st_size
+    if size < min_bytes:
+        raise _source_changed(f"el PDF solo ocupa {size / 1e6:.1f} MB")
     downloaded.rename(destination)
     return 1
 
@@ -177,30 +260,37 @@ def _members(archive_path: Path) -> Iterator[Tuple[str, Callable]]:
 
 def _extract_pages(archive_path: Path, folder: Path, page: Callable[[str], Optional[str]]) -> int:
     pages = 0
+    remaining = MAX_PAGES_BYTES
+    root = folder.resolve()
     for name, open_member in _members(archive_path):
         relative = page(name.partition("/")[2])
         if relative is None:
             continue
-        # "\" y ":" son separadores o unidades en Windows aunque el comprimido no lo sepa.
-        if name.startswith("/") or "\\" in name or ":" in name or ".." in PurePosixPath(name).parts:
-            raise DownloadError(f"El archivo descargado intenta escribir fuera de su carpeta: {name}")
         destination = folder / relative
+        # Se mira dónde acaba de verdad, sea cual sea la forma de la ruta. "\\" y ":" se rechazan
+        # aparte: en Windows son separador y flujo alternativo aunque el comprimido no lo sepa.
+        if "\\" in name or ":" in name or not destination.resolve().is_relative_to(root):
+            raise DownloadError(f"El archivo descargado intenta escribir fuera de su carpeta: {name}")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        with open_member() as content, destination.open("wb") as file:
-            shutil.copyfileobj(content, file)
+        with open_member() as content:
+            remaining -= _copy(content, destination, remaining)
         pages += 1
     return pages
 
 
-def _replace(target: Path, new: Path, backup: Path) -> None:
+def _replace(target: Path, new: Path, backup: Path, discard: Path) -> None:
+    """Pone `new` en `target`; lo que hubiera acaba en `discard`, que se borra con lo provisional."""
     if backup.exists():
         shutil.rmtree(backup)
     if target.exists():
         target.rename(backup)
     try:
         new.rename(target)
-    except OSError:
-        if backup.exists():
+    except BaseException:  # también Ctrl+C
+        if backup.exists() and not target.exists():
             backup.rename(target)
         raise
-    shutil.rmtree(backup, ignore_errors=True)
+    # Apartarla de una vez evita que un borrado a medias se recupere luego como si fuera el manual.
+    if backup.exists():
+        with suppress(OSError):
+            backup.rename(discard)

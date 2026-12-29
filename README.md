@@ -130,17 +130,21 @@ uv run python -m scripts.manuals python react     # descarga los elegidos
 uv run python -m scripts.ingest                   # los indexa
 ```
 
-De Python no se guardan el índice general ni las novedades (`whatsnew`, con su
-changelog), y de TypeScript tampoco las notas de cada versión. Si ya los habías
-descargado, repite la descarga y la ingesta para quitarlos.
+Hay manuales de Python, TypeScript, JavaScript, React y PostgreSQL, todos en
+inglés. Se guardan en `data/documents/manuales/`, uno por carpeta, y no se suben
+al repositorio. Repetir la descarga actualiza el manual; si falla, o la fuente
+trae mucho menos de lo esperado, se queda el que había.
+
+No guardes nada tuyo en esas carpetas: actualizar sustituye la carpeta entera,
+incluido lo que hayas cambiado en sus páginas. Si hay archivos que no son de la
+descarga, o la carpeta no la creó esta orden, avisa y no toca nada. Para quitar un
+manual, borra su carpeta y vuelve a ejecutar la ingesta.
+
+No se descargan el índice general ni las novedades de Python (`whatsnew`, con su
+changelog), ni las notas de versión de TypeScript.
 
 Indexar el catálogo entero son unos 57.000 fragmentos: en un portátil sin gráfica
 cuenta con varias horas. Se puede interrumpir y seguir después.
-
-Hay manuales de Python, TypeScript, JavaScript, React y PostgreSQL, todos en
-inglés. Se guardan en `data/documents/manuales/`, uno por carpeta, y no se suben
-al repositorio. Repetir la descarga actualiza el manual; si falla, se queda el que
-había. Para quitar uno, borra su carpeta y vuelve a ejecutar la ingesta.
 
 ## Actualizar la biblioteca
 
