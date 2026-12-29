@@ -194,8 +194,11 @@ distingue `proyecto:` de `manual:`.
 - Tampoco se leen enlaces que salgan de la carpeta, binarios ni archivos de más de 300 KB.
 
 Cuando el código preguntado importa algo de otro archivo del proyecto, el asistente
-recibe además las firmas y descripciones de lo que usa (el código entero solo si
-sobra sitio) y los nombres de lo que importa de fuera, que no se lee.
+recibe además los nombres de lo que importa de fuera del proyecto, que no se lee, y
+las firmas y descripciones de lo que usa (el código entero solo si sobra sitio).
+Entran después del código preguntado, sin quitarle sitio. Cuando no se puede saber
+con seguridad a qué se refiere un nombre (dos definiciones posibles, `@overload`,
+`import *` de algo externo) no se enseña ninguna firma.
 
 Para ver de qué depende un archivo y quién depende de él, sin usar el modelo, desde
 la carpeta del proyecto:
