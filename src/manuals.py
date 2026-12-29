@@ -114,12 +114,12 @@ def download_manual(name: str, library_dir: Path) -> int:
     """
     manual = CATALOG[name]
     library_dir = Path(library_dir)
-    library_dir.mkdir(parents=True, exist_ok=True)
     target = library_dir / name
     backup = library_dir / f".{name}-anterior"
-    if backup.exists() and not target.exists():  # un corte en mitad de la sustitución
-        backup.rename(target)
     try:
+        library_dir.mkdir(parents=True, exist_ok=True)
+        if backup.exists() and not target.exists():  # un corte en mitad de la sustitución
+            backup.rename(target)
         with tempfile.TemporaryDirectory(prefix=".descarga-", dir=library_dir) as staging:
             url = manual.source()
             downloaded = Path(staging, "original")

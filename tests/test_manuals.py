@@ -166,6 +166,14 @@ def test_recupera_la_version_anterior_si_un_corte_la_dejo_apartada(web, tmp_path
     assert saved(tmp_path) == ["react/vieja.md"]
 
 
+def test_si_no_se_puede_escribir_en_la_biblioteca_lo_explica(web, tmp_path):
+    not_a_folder = tmp_path / "biblioteca"
+    not_a_folder.write_text("")
+
+    with pytest.raises(manuals.DownloadError):
+        manuals.download_manual("react", not_a_folder)
+
+
 def test_sin_argumentos_enseña_el_catalogo_con_idioma_y_licencia(web, capsys):
     script.main([])
 
