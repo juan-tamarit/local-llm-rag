@@ -130,7 +130,11 @@ uv run python -m scripts.manuals python react     # descarga los elegidos
 uv run python -m scripts.ingest                   # los indexa
 ```
 
-Indexar el catálogo entero son unos 67.000 fragmentos: en un portátil sin gráfica
+De Python no se guardan el índice general ni las novedades (`whatsnew`, con su
+changelog), y de TypeScript tampoco las notas de cada versión. Si ya los habías
+descargado, repite la descarga y la ingesta para quitarlos.
+
+Indexar el catálogo entero son unos 57.000 fragmentos: en un portátil sin gráfica
 cuenta con varias horas. Se puede interrumpir y seguir después.
 
 Hay manuales de Python, TypeScript, JavaScript, React y PostgreSQL, todos en

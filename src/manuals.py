@@ -70,14 +70,18 @@ CATALOG = {
                                   r'href="(archives/[^"]*docs-text\.zip)"'),
         # La versión en texto conserva enteras las líneas de código; el lector de HTML las
         # parte en una línea por palabra. Se guarda como .md para que haya quien la lea.
-        page=lambda path: f"{path[:-4]}.md" if path.endswith(".txt") else None,
+        # Fuera el índice general y las novedades con su changelog: mucho texto y nada que consultar.
+        page=lambda path: f"{path[:-4]}.md"
+        if path.endswith(".txt") and path != "contents.txt" and not path.startswith("whatsnew/") else None,
     ),
     "typescript": Manual(
         title="TypeScript",
         language="inglés",
         license="CC BY 4.0; ejemplos de código, MIT",
         source=_branch_archive("microsoft/TypeScript-Website", "v2"),
-        page=_markdown_under("packages/documentation/copy/en/"),
+        # Fuera las notas de cada versión.
+        page=lambda path: None if "/release-notes/" in path
+        else _markdown_under("packages/documentation/copy/en/")(path),
     ),
     "javascript": Manual(
         title="JavaScript (MDN)",

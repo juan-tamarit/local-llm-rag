@@ -83,13 +83,35 @@ def test_del_zip_de_python_guarda_los_textos_como_markdown(web, tmp_path):
     web["https://docs.python.org/3/download.html"] = b'<a href="archives/python-9.9-docs-text.zip">x</a>'
     web["https://docs.python.org/3/archives/python-9.9-docs-text.zip"] = zip_of({
         "python-9.9-docs-text/library/os.txt": "os",
-        "python-9.9-docs-text/contents.txt": "indice",
+        "python-9.9-docs-text/faq/contents.txt": "faq",
         "python-9.9-docs-text/about.html": "no",
     })
 
     manuals.download_manual("python", tmp_path)
 
-    assert saved(tmp_path) == ["python/contents.md", "python/library/os.md"]
+    assert saved(tmp_path) == ["python/faq/contents.md", "python/library/os.md"]
+
+
+def test_repetir_la_descarga_quita_las_paginas_que_ya_no_entran_en_el_catalogo(web, tmp_path):
+    for old in ("python/whatsnew/changelog.md", "python/contents.md", "typescript/release-notes/TypeScript 5.0.md"):
+        (tmp_path / old).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / old).write_text("antigua")
+    web["https://docs.python.org/3/download.html"] = b'<a href="archives/python-9.9-docs-text.zip">x</a>'
+    web["https://docs.python.org/3/archives/python-9.9-docs-text.zip"] = zip_of({
+        "p/library/os.txt": "os",
+        "p/contents.txt": "indice",
+        "p/whatsnew/9.9.txt": "novedades",
+        "p/whatsnew/changelog.txt": "cambios",
+    })
+    web[manuals.CATALOG["typescript"].source()] = tar_of({
+        "t/packages/documentation/copy/en/handbook-v2/Basics.md": "# Basics",
+        "t/packages/documentation/copy/en/release-notes/TypeScript 5.0.md": "# 5.0",
+    })
+
+    manuals.download_manual("python", tmp_path)
+    manuals.download_manual("typescript", tmp_path)
+
+    assert saved(tmp_path) == ["python/library/os.md", "typescript/handbook-v2/Basics.md"]
 
 
 def test_de_postgresql_guarda_el_pdf_de_la_version_actual(web, tmp_path):
