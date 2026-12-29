@@ -136,10 +136,13 @@ def test_typescript_trae_la_referencia_de_tsconfig_y_no_las_paginas_sustituidas(
     web[manuals.CATALOG["typescript"].source()] = tar_of({
         "t/packages/documentation/copy/en/handbook-v1/Generics.md": "# Generics",
         "t/packages/documentation/copy/en/intro.md": "# Documentación",
+        "t/packages/documentation/copy/en/reference/Advanced Types.md": "# Advanced Types",
+        "t/packages/documentation/copy/en/reference/Enums.md": "# Enums",
         "t/packages/tsconfig-reference/copy/en/intro.md": "Intro",
         "t/packages/tsconfig-reference/copy/en/options/strictNullChecks.md":
             "\ufeff---\ndisplay: \"Strict Null Checks\"\n---\nTexto sin el nombre.",
         "t/packages/tsconfig-reference/copy/en/options/typeAcquisition/include.md": "Texto",
+        "t/packages/tsconfig-reference/copy/en/options/enable.md": "Texto",
         "t/packages/tsconfig-reference/copy/es/options/strict.md": "Texto",
         "t/packages/tsconfig-reference/scripts/README.md": "# Herramientas",
     })
@@ -148,13 +151,16 @@ def test_typescript_trae_la_referencia_de_tsconfig_y_no_las_paginas_sustituidas(
 
     assert saved(tmp_path) == [
         "typescript/intro.md",
+        "typescript/reference/Enums.md",
         "typescript/tsconfig/intro.md",
+        "typescript/tsconfig/options/enable.md",
         "typescript/tsconfig/options/strictNullChecks.md",
         "typescript/tsconfig/options/typeAcquisition/include.md",
     ]
     options = tmp_path / "typescript" / "tsconfig" / "options"
     assert (options / "strictNullChecks.md").read_text(encoding="utf-8") == (
         '# strictNullChecks\n\n---\ndisplay: "Strict Null Checks"\n---\nTexto sin el nombre.')
+    assert (options / "enable.md").read_text(encoding="utf-8").startswith("# typeAcquisition.enable\n")
     assert (options / "typeAcquisition" / "include.md").read_text(encoding="utf-8").startswith(
         "# typeAcquisition.include\n")
     assert (tmp_path / "typescript" / "tsconfig" / "intro.md").read_text(encoding="utf-8") == "Intro"
@@ -274,8 +280,8 @@ def test_los_minimos_quedan_holgados_bajo_lo_descargado():
     today = {"python": 526, "javascript": 1350, "react": 182}
     for name, pages in today.items():
         assert pages * 0.4 < REAL_CATALOG[name].min_pages < pages * 0.6
-    # TypeScript junta 80 páginas de documentación y 168 de tsconfig: el mínimo salta si falta una de las dos.
-    assert 168 < REAL_CATALOG["typescript"].min_pages < 248 * 0.8
+    # TypeScript junta 79 páginas de documentación y 154 de tsconfig: el mínimo salta si falta una de las dos.
+    assert 154 < REAL_CATALOG["typescript"].min_pages < 233 * 0.8
     assert 5_000_000 < REAL_CATALOG["postgresql"].min_bytes < 10_000_000
 
 
@@ -291,6 +297,54 @@ def test_un_manual_casi_vacio_no_sustituye_al_bueno(web, tmp_path, monkeypatch):
 
     web[REACT_URL] = tar_of({f"r/src/content/learn/{n}.md": "x" for n in range(3)})
     assert manuals.download_manual("react", tmp_path) == 3
+
+
+def test_las_paginas_sin_texto_ni_se_guardan_ni_cuentan(web, tmp_path, monkeypatch):
+    monkeypatch.setitem(manuals.CATALOG, "react", replace(manuals.CATALOG["react"], min_pages=3))
+    web[REACT_URL] = tar_of({
+        "r/src/content/learn/vacia.md": "",
+        "r/src/content/learn/blanca.md": " \n\n",
+        "r/src/content/learn/solo-nombre.md": "\ufeff---\r\ntitle: Nombre\r\n---\r\n\r\n",
+        "r/src/content/learn/descrita.md": '---\noneline: "Qué hace"\n---\n',
+        "r/src/content/learn/con-texto.md": "---\ntitle: Nombre\n---\nTexto",
+    })
+
+    with pytest.raises(manuals.DownloadError, match="solo trae 2 páginas"):
+        manuals.download_manual("react", tmp_path)
+
+    monkeypatch.setitem(manuals.CATALOG, "react", replace(manuals.CATALOG["react"], min_pages=2))
+    assert manuals.download_manual("react", tmp_path) == 2
+    assert saved(tmp_path) == ["react/learn/con-texto.md", "react/learn/descrita.md"]
+
+
+def test_no_se_sustituye_si_en_disco_faltan_paginas(web, tmp_path, monkeypatch):
+    web[REACT_URL] = GOOD
+    manuals.download_manual("react", tmp_path)
+    web[REACT_URL] = tar_of({f"r/src/content/learn/{name}.md": name for name in ("a", "b")})
+    copy = manuals._copy
+
+    def another_download_deletes_what_was_extracted(source, destination, limit):
+        if destination.name == "b.md":
+            (destination.parent / "a.md").unlink()
+        return copy(source, destination, limit)
+
+    monkeypatch.setattr(manuals, "_copy", another_download_deletes_what_was_extracted)
+
+    with pytest.raises(manuals.DownloadError, match="incompleta"):
+        manuals.download_manual("react", tmp_path)
+
+    assert saved(tmp_path) == ["react/learn/vieja.md"]
+
+
+def test_una_marca_ilegible_explica_que_hacer(web, tmp_path):
+    web[REACT_URL] = GOOD
+    manuals.download_manual("react", tmp_path)
+    (tmp_path / "react" / manuals.MARK).write_bytes(b"\xff\xfe\x00roto")
+
+    with pytest.raises(manuals.DownloadError, match="Muévela o cámbiale el nombre"):
+        manuals.download_manual("react", tmp_path)
+
+    assert saved(tmp_path) == ["react/learn/vieja.md"]
 
 
 def test_un_pdf_demasiado_pequeño_no_se_guarda(web, tmp_path, monkeypatch):

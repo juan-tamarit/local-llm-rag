@@ -88,9 +88,9 @@ def _python_page(path: str) -> Optional[str]:
 def _typescript_page(path: str) -> Optional[str]:
     """La documentación y la referencia de tsconfig, en inglés.
 
-    Fuera las notas de cada versión y handbook-v1, que la fuente marca como sustituido.
+    Fuera las notas de cada versión y lo que la fuente marca como sustituido.
     """
-    if "/release-notes/" in path or "/handbook-v1/" in path:
+    if "/release-notes/" in path or "/handbook-v1/" in path or path.endswith("/reference/Advanced Types.md"):
         return None
     option = _markdown_under("packages/tsconfig-reference/copy/en/")(path)
     if option:
@@ -102,7 +102,9 @@ def _tsconfig_option(path: str) -> Optional[str]:
     """El nombre de la opción, que muchas páginas solo llevan en el nombre del archivo."""
     if not path.startswith("tsconfig/options/"):
         return None
-    return path.removeprefix("tsconfig/options/").removesuffix(".md").replace("/", ".")
+    name = path.removeprefix("tsconfig/options/").removesuffix(".md").replace("/", ".")
+    # La fuente la deja fuera de la carpeta de su grupo y el nombre solo no dice de quién es.
+    return "typeAcquisition.enable" if name == "enable" else name
 
 
 def _react_page(path: str) -> Optional[str]:
@@ -191,6 +193,9 @@ def download_manual(name: str, library_dir: Path) -> int:
                 pages = _keep_pdf(downloaded, new / f"{name}.pdf", manual.min_bytes)
             else:
                 pages = _extract_pages(downloaded, new, manual)
+                on_disk = len(_files(new))
+                if on_disk != pages:  # otra descarga del mismo manual borra lo provisional
+                    raise DownloadError(f"La descarga ha quedado incompleta ({on_disk} de {pages} páginas). Repítela.")
                 if pages < manual.min_pages:
                     raise _source_changed(f"solo trae {pages} páginas y se esperaban al menos {manual.min_pages}")
             (new / MARK).write_text("\n".join(_files(new)), encoding="utf-8")
@@ -215,11 +220,12 @@ def _check_replaceable(target: Path) -> None:
     present = set(_files(target))
     if not present and (target.is_dir() or not target.exists()):
         return
-    mark = target / MARK
-    if not mark.is_file():
+    try:
+        downloaded = set((target / MARK).read_text(encoding="utf-8").splitlines())
+    except (FileNotFoundError, NotADirectoryError, UnicodeDecodeError):
         raise DownloadError(f"{target} ya existe y no la ha creado esta orden, así que no se toca. "
-                            "Muévela o cámbiale el nombre y repite.")
-    added = sorted(present - set(mark.read_text(encoding="utf-8").splitlines()) - {MARK})
+                            "Muévela o cámbiale el nombre y repite.") from None
+    added = sorted(present - downloaded - {MARK})
     if added:
         listed = ", ".join(added[:5]) + (f" y {len(added) - 5} más" if len(added) > 5 else "")
         raise DownloadError(f"En {target} hay archivos que no son de la descarga y se perderían: {listed}. "
@@ -275,8 +281,15 @@ def _members(archive_path: Path) -> Iterator[Tuple[str, Callable]]:
                     yield member.name, lambda: archive.extractfile(member)
 
 
+def _has_text(page: Path) -> bool:
+    """Falso si solo tiene, como mucho, una cabecera sin descripción: nada que consultar."""
+    content = page.read_bytes().removeprefix(codecs.BOM_UTF8)
+    body = re.sub(rb"\A---\r?\n.*?\r?\n---", b"", content, flags=re.DOTALL)
+    return bool(body.strip()) or b"oneline:" in content
+
+
 def _extract_pages(archive_path: Path, folder: Path, manual: Manual) -> int:
-    pages = 0
+    pages = set()  # el comprimido puede repetir una ruta
     remaining = MAX_PAGES_BYTES
     root = folder.resolve()
     for name, open_member in _members(archive_path):
@@ -291,11 +304,14 @@ def _extract_pages(archive_path: Path, folder: Path, manual: Manual) -> int:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with open_member() as content:
             remaining -= _copy(content, destination, remaining)
+        if not _has_text(destination):
+            destination.unlink()
+            continue
         if title := manual.heading(relative):
             text = destination.read_bytes().removeprefix(codecs.BOM_UTF8)
             destination.write_bytes(f"# {title}\n\n".encode() + text)
-        pages += 1
-    return pages
+        pages.add(destination)
+    return len(pages)
 
 
 def _replace(target: Path, new: Path, backup: Path, discard: Path) -> None:
