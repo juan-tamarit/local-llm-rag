@@ -141,7 +141,8 @@ descarga, o la carpeta no la creó esta orden, avisa y no toca nada. Para quitar
 manual, borra su carpeta y vuelve a ejecutar la ingesta.
 
 No se descargan el índice general ni las novedades de Python (`whatsnew`, con su
-changelog), ni las notas de versión de TypeScript.
+changelog), ni las notas de versión y el `handbook-v1` de TypeScript, ya
+sustituido. Sí la referencia de las opciones de `tsconfig`.
 
 Indexar el catálogo entero son unos 57.000 fragmentos: en un portátil sin gráfica
 cuenta con varias horas. Se puede interrumpir y seguir después.

@@ -5,6 +5,7 @@ la anterior cuando está completa. De los archivos descargados no se ejecuta nad
 escriben las páginas de documentación, siempre dentro de la carpeta del manual.
 Solo se sustituye una carpeta que haya creado la descarga y en la que no se haya añadido nada.
 """
+import codecs
 import re
 import shutil
 import tarfile
@@ -42,6 +43,8 @@ class Manual:
     # Con menos se entiende que la fuente ha cambiado y no se sustituye lo que hubiera.
     min_pages: int = 1
     min_bytes: int = 0  # solo para el PDF
+    # Recibe la ruta con la que se guarda una página y devuelve el título que le falta, o None.
+    heading: Callable[[str], Optional[str]] = lambda path: None
 
 
 def _open(url: str):
@@ -83,10 +86,23 @@ def _python_page(path: str) -> Optional[str]:
 
 
 def _typescript_page(path: str) -> Optional[str]:
-    """La documentación en inglés, menos las notas de cada versión."""
-    if "/release-notes/" in path:
+    """La documentación y la referencia de tsconfig, en inglés.
+
+    Fuera las notas de cada versión y handbook-v1, que la fuente marca como sustituido.
+    """
+    if "/release-notes/" in path or "/handbook-v1/" in path:
         return None
+    option = _markdown_under("packages/tsconfig-reference/copy/en/")(path)
+    if option:
+        return f"tsconfig/{option}"
     return _markdown_under("packages/documentation/copy/en/")(path)
+
+
+def _tsconfig_option(path: str) -> Optional[str]:
+    """El nombre de la opción, que muchas páginas solo llevan en el nombre del archivo."""
+    if not path.startswith("tsconfig/options/"):
+        return None
+    return path.removeprefix("tsconfig/options/").removesuffix(".md").replace("/", ".")
 
 
 def _react_page(path: str) -> Optional[str]:
@@ -114,7 +130,8 @@ CATALOG = {
         license="CC BY 4.0; ejemplos de código, MIT",
         source=_branch_archive("microsoft/TypeScript-Website", "v2"),
         page=_typescript_page,
-        min_pages=45,
+        heading=_tsconfig_option,
+        min_pages=180,  # más que la referencia de tsconfig sola
     ),
     "javascript": Manual(
         title="JavaScript (MDN)",
@@ -173,7 +190,7 @@ def download_manual(name: str, library_dir: Path) -> int:
                 # Nombre fijo: el del enlace no es de fiar y cambia con cada versión.
                 pages = _keep_pdf(downloaded, new / f"{name}.pdf", manual.min_bytes)
             else:
-                pages = _extract_pages(downloaded, new, manual.page)
+                pages = _extract_pages(downloaded, new, manual)
                 if pages < manual.min_pages:
                     raise _source_changed(f"solo trae {pages} páginas y se esperaban al menos {manual.min_pages}")
             (new / MARK).write_text("\n".join(_files(new)), encoding="utf-8")
@@ -258,12 +275,12 @@ def _members(archive_path: Path) -> Iterator[Tuple[str, Callable]]:
                     yield member.name, lambda: archive.extractfile(member)
 
 
-def _extract_pages(archive_path: Path, folder: Path, page: Callable[[str], Optional[str]]) -> int:
+def _extract_pages(archive_path: Path, folder: Path, manual: Manual) -> int:
     pages = 0
     remaining = MAX_PAGES_BYTES
     root = folder.resolve()
     for name, open_member in _members(archive_path):
-        relative = page(name.partition("/")[2])
+        relative = manual.page(name.partition("/")[2])
         if relative is None:
             continue
         destination = folder / relative
@@ -274,6 +291,9 @@ def _extract_pages(archive_path: Path, folder: Path, page: Callable[[str], Optio
         destination.parent.mkdir(parents=True, exist_ok=True)
         with open_member() as content:
             remaining -= _copy(content, destination, remaining)
+        if title := manual.heading(relative):
+            text = destination.read_bytes().removeprefix(codecs.BOM_UTF8)
+            destination.write_bytes(f"# {title}\n\n".encode() + text)
         pages += 1
     return pages
 

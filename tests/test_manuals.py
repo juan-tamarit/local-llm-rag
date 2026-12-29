@@ -132,6 +132,34 @@ def test_repetir_la_descarga_quita_las_paginas_que_ya_no_entran_en_el_catalogo(w
     assert saved(tmp_path) == ["python/library/os.md", "typescript/handbook-v2/Basics.md"]
 
 
+def test_typescript_trae_la_referencia_de_tsconfig_y_no_las_paginas_sustituidas(web, tmp_path):
+    web[manuals.CATALOG["typescript"].source()] = tar_of({
+        "t/packages/documentation/copy/en/handbook-v1/Generics.md": "# Generics",
+        "t/packages/documentation/copy/en/intro.md": "# Documentación",
+        "t/packages/tsconfig-reference/copy/en/intro.md": "Intro",
+        "t/packages/tsconfig-reference/copy/en/options/strictNullChecks.md":
+            "\ufeff---\ndisplay: \"Strict Null Checks\"\n---\nTexto sin el nombre.",
+        "t/packages/tsconfig-reference/copy/en/options/typeAcquisition/include.md": "Texto",
+        "t/packages/tsconfig-reference/copy/es/options/strict.md": "Texto",
+        "t/packages/tsconfig-reference/scripts/README.md": "# Herramientas",
+    })
+
+    manuals.download_manual("typescript", tmp_path)
+
+    assert saved(tmp_path) == [
+        "typescript/intro.md",
+        "typescript/tsconfig/intro.md",
+        "typescript/tsconfig/options/strictNullChecks.md",
+        "typescript/tsconfig/options/typeAcquisition/include.md",
+    ]
+    options = tmp_path / "typescript" / "tsconfig" / "options"
+    assert (options / "strictNullChecks.md").read_text(encoding="utf-8") == (
+        '# strictNullChecks\n\n---\ndisplay: "Strict Null Checks"\n---\nTexto sin el nombre.')
+    assert (options / "typeAcquisition" / "include.md").read_text(encoding="utf-8").startswith(
+        "# typeAcquisition.include\n")
+    assert (tmp_path / "typescript" / "tsconfig" / "intro.md").read_text(encoding="utf-8") == "Intro"
+
+
 def test_de_postgresql_guarda_el_pdf_de_la_version_actual(web, tmp_path):
     web["https://www.postgresql.org/docs/"] = (
         b'<a href="/files/documentation/pdf/20/postgresql-20-A4.pdf">beta</a>'
@@ -243,9 +271,11 @@ def test_el_nombre_del_pdf_no_sale_del_enlace(web, tmp_path):
 
 
 def test_los_minimos_quedan_holgados_bajo_lo_descargado():
-    today = {"python": 526, "typescript": 87, "javascript": 1350, "react": 182}
+    today = {"python": 526, "javascript": 1350, "react": 182}
     for name, pages in today.items():
         assert pages * 0.4 < REAL_CATALOG[name].min_pages < pages * 0.6
+    # TypeScript junta 80 páginas de documentación y 168 de tsconfig: el mínimo salta si falta una de las dos.
+    assert 168 < REAL_CATALOG["typescript"].min_pages < 248 * 0.8
     assert 5_000_000 < REAL_CATALOG["postgresql"].min_bytes < 10_000_000
 
 
