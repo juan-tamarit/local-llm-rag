@@ -156,7 +156,8 @@ uv run python -m scripts.run_programming_eval --index-dir data/indexes/qdrant_db
 `--index-dir` es el índice con los manuales; sin él solo se mide «sin manuales»
 y el informe lo dice. Puede tardar horas en un ordenador sin gráfica. Si la
 interrumpes, la misma orden continúa donde se quedó; lo que dependa de un prompt,
-unos manuales o unas preguntas que hayan cambiado se avisa y se repite. Con
+unos manuales o unas preguntas que hayan cambiado se avisa y se repite; lo demás
+se vuelve a corregir sin preguntar otra vez al modelo. Con
 `--ids py-01 sql-01` se prueban unas pocas. El informe (`.md`) y cada respuesta
 (`.json`) quedan en `tests/eval/results/`; las mediciones con `--ids` o sin
 manuales tienen su propio informe y no pisan el completo.
