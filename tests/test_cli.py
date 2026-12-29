@@ -2,6 +2,7 @@
 import _thread
 import io
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -270,6 +271,24 @@ def test_each_piece_is_shown_before_the_next_one_arrives(index, monkeypatch):
     assert shown_in_time == [True]
 
 
+@pytest.mark.parametrize("failure", [
+    PermissionError(13, "Permission denied"), OSError(28, "No space left on device"),
+    MemoryError(), sqlite3.OperationalError("database is locked"),
+])
+def test_healthy_index_that_cannot_be_read_is_not_said_to_be_damaged(
+        index, monkeypatch, closed, failure):
+    def fail(self):
+        raise failure
+
+    monkeypatch.setattr(VectorStore, "count", fail)
+
+    message = error_of(index, "hola")
+
+    assert "permiso" in message and repr(failure) in message
+    assert "Borra" not in message and "dañado" not in message
+    assert len(closed) == 1
+
+
 @pytest.mark.parametrize("damage", ["storage", "meta", "dimension"])
 def test_damaged_or_foreign_index_says_what_to_do(index, damage):
     if damage == "storage":
@@ -284,6 +303,7 @@ def test_damaged_or_foreign_index_says_what_to_do(index, damage):
     first = error_of(index, "hola")
 
     assert "dañado o se creó con otro modelo" in first and "scripts.ingest" in first
+    assert f'--index-dir "{index.resolve()}"' in first
     # Sin cerrar tras el fallo, la segunda vez diría que está en uso.
     if damage == "dimension":
         with pytest.raises(ValueError) as kept:
