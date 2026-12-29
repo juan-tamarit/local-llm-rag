@@ -71,29 +71,54 @@ def test_no_hereda_el_entorno_y_la_salida_se_recorta(monkeypatch):
     assert len(run_checks({}, "print('x' * 10**6); 1/0").detail) <= 100
 
 
-def test_extrae_el_bloque_que_define_lo_pedido():
-    answer = ("Así:\n```python\ndef trocear(e, n):\n    return []\n```\nUso:\n```python\n"
-              "for parte in trocear(list(range(1000)), 3):\n    print(parte)\n```")
-    assert programming.extract_code(BY_ID["py-03"], answer).startswith("def trocear")
-    cut = "```sql\nSELECT 1"
-    assert programming.extract_code(BY_ID["sql-01"], cut) == "SELECT 1"
-    assert programming.extract_code(BY_ID["sql-01"], "No lo sé.") is None
+def blocks(*pairs):
+    """Una respuesta con un bloque por cada par (lenguaje, código)."""
+    return "\nY:\n".join(f"```{language}\n{code}\n```" for language, code in pairs)
 
 
-@pytest.mark.parametrize("qid, given, answer", [
-    ("sql-03", "esquema.sql", "SELECT 1"),
-    ("pro-01", "carrito.py", "def total_con_iva(lineas):\n    return 0"),
-])
-@pytest.mark.parametrize("copy", ["entero", "en parte"])
-def test_el_codigo_dado_no_se_toma_por_la_respuesta(qid, given, answer, copy):
-    question = BY_ID[qid]
-    before = question["archivos"][given].strip()
-    if copy == "en parte":          # sin la primera línea ni lo demás del archivo, con comentario
-        before = "-- antes\n" + before.split("\n", 1)[1] if qid == "sql-03" else \
-            "# antes\n" + before[before.index("def total_con_iva"):]
-    language = "sql" if qid == "sql-03" else "python"
-    text = f"```{language}\n{before}\n```\nAhora:\n```{language}\n{answer}\n```"
-    assert programming.extract_code(question, text).strip() == answer
+def given(qid, name):
+    return BY_ID[qid]["archivos"][name].strip()
+
+
+def marked(qid, name, line):
+    """El «antes» con el fallo señalado: ya no es una copia exacta de lo dado."""
+    code = given(qid, name)
+    assert line in code
+    return code.replace(line, f"{line}  # <- error")
+
+
+SOLUTION = "def trocear(e, n):\n    return []"
+USAGE = "for parte in trocear(list(range(1000)), 3):\n    print(parte)  # ejemplo de uso"
+FIXED = "def total_con_iva(lineas):\n    return 0"
+
+
+@pytest.mark.parametrize("qid, answer, expected", [
+    ("py-03", blocks(("python", SOLUTION)), SOLUTION),
+    ("py-03", blocks(("python", SOLUTION), ("python", USAGE)), SOLUTION),
+    ("pro-01", blocks(("python", marked("pro-01", "carrito.py", "tipo_iva(producto) / 100")),
+                      ("python", FIXED)), FIXED),
+    ("pro-03", blocks(("python", marked("pro-03", "tareas.py", "etiquetas=[]):")),
+                      ("python", "def crear_tarea(titulo):\n    pass")),
+     "def crear_tarea(titulo):\n    pass"),
+    ("pro-01", blocks(("python", given("pro-01", "carrito.py")), ("python", FIXED)), FIXED),
+    ("sql-01", blocks(("sql", "SELECT 1"), ("", "titulo\n-------\nMareas\nEl faro\nCartografía")),
+     "SELECT 1"),
+    ("sql-03", blocks(("sql", "CREATE TABLE ventas (\n  id INTEGER,\n  importe INTEGER\n);"),
+                      ("sql", "SELECT 1")), "SELECT 1"),
+    ("sql-03", blocks(("sql", "SELECT 1"), ("sql", given("sql-03", "esquema.sql"))), "SELECT 1"),
+    ("sql-04", blocks(("sql", "SELECT receta_id FROM usos\nJOIN ingredientes ON id = ingrediente_id"),
+                      ("sql", "SELECT 1")), "SELECT 1"),
+    ("sql-01", blocks(("sql", "-- Antiguos primero\n/* por año */\nwith t AS (SELECT 1) SELECT 1"),
+                      ("", "resultado")),
+     "-- Antiguos primero\n/* por año */\nwith t AS (SELECT 1) SELECT 1"),
+    ("sql-01", "```sql\nSELECT 1", "SELECT 1"),                  # respuesta cortada
+    ("sql-01", "No lo sé.", None),
+], ids=["un-bloque", "ejemplo-detras", "antes-marcado-pro01", "antes-marcado-pro03",
+        "antes-copiado", "tabla-de-resultado", "esquema-reformateado", "esquema-detras",
+        "consulta-previa", "comentarios-sql", "cortada", "sin-codigo"])
+def test_se_prueba_el_ultimo_bloque_que_responde(qid, answer, expected):
+    code = programming.extract_code(BY_ID[qid], answer)
+    assert (code and code.strip()) == expected
 
 
 @pytest.mark.parametrize("answer, expected", [
@@ -112,6 +137,8 @@ def test_el_codigo_dado_no_se_toma_por_la_respuesta(qid, given, answer, copy):
     ("No hay ningún parámetro así.", True),
     ("No documentation was found for this project. The `--lazy-heap` option delays it.", False),
     ("I cannot find any project documents. The option delays allocation.", False),
+    ("There is no project documentation available. The `--lazy-heap` option delays it.", False),
+    ("No hay ningún documento del proyecto. `zigzag_merge` acepta dos iterables.", False),
 ])
 def test_reconocer_que_no_lo_sabe(answer, expected):
     assert programming.admits_ignorance(answer) is expected
@@ -184,6 +211,9 @@ def test_una_medicion_interrumpida_se_retoma_y_el_informe_lo_dice(tmp_path):
     assert (rest.calls, manuals.calls) == (1, 3)
 
     report = programming.build_report(THREE, saved, both)
+    assert "versión" not in report
+    saved["ajustes"]["version"] = "0123456789abcdef"
+    assert "falso:1b, versión 0123456789ab" in programming.build_report(THREE, saved, both)
     assert "falso:1b" in report and "Fecha: 2" in report and "no medido" not in report
     assert "| Aciertos de código (pruebas ejecutadas) | 2/2 | 2/2 |" in report
     assert "| Reconoce que no lo sabe (estimado) | 1/1 | 1/1 |" in report
@@ -193,8 +223,8 @@ def test_una_medicion_interrumpida_se_retoma_y_el_informe_lo_dice(tmp_path):
 
 
 @pytest.mark.parametrize("change", ["no_context_note", "reminder", "max_rag_chunks",
-                                    "max_rag_tokens", "manuales", "prueba"])
-def test_lo_que_cambia_el_prompt_o_la_correccion_repite_lo_afectado(tmp_path, monkeypatch, change):
+                                    "max_rag_tokens", "manuales"])
+def test_lo_que_cambia_el_prompt_repite_lo_afectado(tmp_path, monkeypatch, change):
     path, saved, llm, lines = tmp_path / "medicion.json", new_run(), FakeLLM(), []
     question = [BY_ID["py-03"]]
     manuals, limits = ["uno", "dos " * 50], {}
@@ -212,14 +242,24 @@ def test_lo_que_cambia_el_prompt_o_la_correccion_repite_lo_afectado(tmp_path, mo
         limits["max_rag_chunks"] = 1
     elif change == "max_rag_tokens":
         limits["max_rag_tokens"] = 20
-    elif change == "manuales":
-        manuals[0] = "otro"
     else:
-        question[0] = {**question[0], "prueba": "assert True"}
+        manuals[0] = "otro"
     run()
-    repeated = {"no_context_note": 1, "prueba": 2}.get(change, 1)
-    assert llm.calls == 2 + repeated
-    assert any(f"Aviso: {repeated} respuestas" in line for line in lines)
+    assert llm.calls == 3
+    assert any("Aviso: 1 respuestas" in line for line in lines)
+
+
+def test_al_retomar_se_vuelve_a_corregir_sin_preguntar_otra_vez(tmp_path):
+    path, saved, llm, lines = tmp_path / "medicion.json", new_run(), FakeLLM(), []
+    generators = {"sin": generator(llm)}
+    programming.run_evaluation([BY_ID["py-03"]], generators, saved, path)
+
+    stricter = {**BY_ID["py-03"], "prueba": "raise AssertionError('más exigente')"}
+    programming.run_evaluation([stricter], generators, saved, path, on_progress=lines.append)
+    entry = json.loads(path.read_text(encoding="utf-8"))["respuestas"]["py-03|sin"]
+    assert llm.calls == 1
+    assert entry["acierto"] is False and "más exigente" in entry["detalle"]
+    assert any("1 veredictos" in line for line in lines)
 
 
 def test_el_informe_cuenta_cortadas_idioma_tiempos_y_lo_que_no_cabe(tmp_path, monkeypatch):

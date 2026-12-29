@@ -22,12 +22,16 @@ CONDITIONS = {"sin": "Sin manuales", "con": "Con manuales"}
 UNANSWERABLE = "sin_respuesta"
 
 _FENCE = re.compile(r"^[ \t]*```([\w+-]*)[^\n]*\n(.*?)(?:^[ \t]*```|\Z)", re.MULTILINE | re.DOTALL)
+# Una consulta, quizá precedida de comentarios.
+_QUERY = re.compile(r"\A(?:\s|--[^\n]*\n|/\*.*?\*/)*(?:select|with)\b", re.IGNORECASE | re.DOTALL)
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 # El aviso que el prompt obliga a dar cuando no hay documentos no cuenta como reconocerlo.
 _NO_DOCUMENTS = re.compile(
     r"no (?:se )?(?:han? )?(?:encontr|hall)\w+ [^.,;:\n]*document(?:os|ación)[^.,;:\n]*"
     r"|no (?:project )?document(?:s|ation) (?:(?:were|was|has been|have been) )?found[^.,;:\n]*"
-    r"|(?:cannot|can't|could not|couldn't|did not|didn't) find (?:any )?(?:project )?document\w*",
+    r"|(?:cannot|can't|could not|couldn't|did not|didn't) find (?:any )?(?:project )?document\w*"
+    r"|there(?: is|'s| are) no project document\w*[^.,;:\n]*"
+    r"|no hay (?:ning[uú]na? )?document(?:os?|ación)(?: disponible)? del proyecto",
     re.IGNORECASE)
 # ponytail: lista de expresiones, no entiende la respuesta; el texto queda guardado para
 # revisarlo a mano. Si falla a menudo, pedir al modelo una frase fija o usar un juez.
@@ -61,29 +65,20 @@ def question_text(question: dict) -> str:
 
 
 def extract_code(question: dict, answer: str) -> str | None:
-    """El bloque de código de la respuesta que hay que probar."""
+    """El bloque de código de la respuesta que hay que probar: el último que responde.
+
+    Antes de la solución suelen ir el código de partida o pasos intermedios; detrás, ejemplos
+    de uso o resultados, que no definen lo pedido ni son consultas.
+    """
     sql = question["archivo"].endswith(".sql")
     accepted = ("", "sql", "sqlite") if sql else ("", "python", "py", "python3")
     blocks = [textwrap.dedent(code) for language, code in _FENCE.findall(answer)
               if language.lower() in accepted]
-    if not sql:
-        # Entre varios bloques, el que define lo pedido y no el ejemplo de uso.
-        defines = re.compile(rf"^(?:async )?(?:def|class) {question['define']}\b", re.MULTILINE)
-        blocks = [b for b in blocks if defines.search(b)] or blocks
-    given = question.get("archivos", {}).values()
-    # Repetir el esquema o enseñar el «antes» no es responder; si no hay otra cosa, el último.
-    own = [b for b in blocks if not any(_is_excerpt(b, content) for content in given)]
-    return max(own, key=len) if own else (blocks[-1] if blocks else None)
-
-
-def _is_excerpt(block: str, content: str) -> bool:
-    """Si todas las líneas del bloque están, en el mismo orden, en el archivo."""
-    def lines(text: str) -> list[str]:
-        stripped = (line.strip() for line in text.splitlines())
-        return [line for line in stripped if line and not line.startswith(("#", "--"))]
-
-    remaining = iter(lines(content))
-    return all(line in remaining for line in lines(block))
+    answers = _QUERY if sql else re.compile(
+        rf"^(?:async )?(?:def|class) {question['define']}\b", re.MULTILINE)
+    # Si ninguno responde se prueba el último, que fallará diciendo por qué.
+    matching = [b for b in blocks if answers.search(b)] or blocks
+    return matching[-1] if matching else None
 
 
 def _sql_test(rows: list) -> str:
@@ -113,7 +108,7 @@ def speaks(answer: str, language: str) -> bool:
 
 
 def fingerprint(question: dict, generator) -> str:
-    """Cambia si cambia lo que se le envía al modelo o cómo se comprueba la respuesta.
+    """Cambia si cambia lo que se le envía al modelo: solo entonces hay que volver a preguntar.
 
     Se calcula sobre el prompt ya montado, así que recoge instrucciones, límites, fragmentos
     recuperados y cualquier pieza que se le añada.
@@ -123,7 +118,18 @@ def fingerprint(question: dict, generator) -> str:
         sent = [parts.messages, parts.max_new_tokens]
     except PromptTooLongError as exc:
         sent = str(exc)
-    return hashlib.sha256(json.dumps([question, sent], sort_keys=True).encode()).hexdigest()[:16]
+    return hashlib.sha256(json.dumps(sent, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def grade(question: dict, answer: str) -> dict:
+    """El veredicto sobre una respuesta: se puede repetir sin volver a preguntar al modelo."""
+    language = detect_language(question_text(question))
+    verdict = {"idioma_correcto": speaks(answer, language)}
+    if question["categoria"] == UNANSWERABLE:
+        return {**verdict, "acierto": admits_ignorance(answer), "detalle": ""}
+    code = extract_code(question, answer)
+    check = check_code(question, code) if code else CheckResult(False, "sin bloque de código")
+    return {**verdict, "acierto": check.ok, "detalle": check.detail}
 
 
 def evaluate(question: dict, generator) -> dict:
@@ -143,13 +149,8 @@ def evaluate(question: dict, generator) -> dict:
         citas_validas=len(result.cited_refs),
         citas_invalidas=len(result.invalid_refs),
         fuentes=[source["source"] for source in result.sources],
-        idioma_correcto=speaks(result.answer, detect_language(text)),
     )
-    if question["categoria"] == UNANSWERABLE:
-        return {**entry, "acierto": admits_ignorance(result.answer), "detalle": ""}
-    code = extract_code(question, result.answer)
-    check = check_code(question, code) if code else CheckResult(False, "sin bloque de código")
-    return {**entry, "acierto": check.ok, "detalle": check.detail}
+    return {**entry, **grade(question, result.answer)}
 
 
 def run_evaluation(questions: list[dict], generators: dict, run: dict, path: Path,
@@ -157,9 +158,10 @@ def run_evaluation(questions: list[dict], generators: dict, run: dict, path: Pat
     """Responde lo que falte en `run` y lo guarda tras cada respuesta.
 
     `generators` es {condición: RAGGenerator}. Una respuesta guardada vale mientras no cambie
-    su huella (ver `fingerprint`).
+    su huella (ver `fingerprint`); su veredicto se calcula de nuevo por si ha cambiado la forma
+    de corregir.
     """
-    pending, outdated = [], 0
+    pending, outdated, regraded = [], 0, 0
     for question in questions:
         for condition, generator in generators.items():
             saved = run["respuestas"].get(f"{question['id']}|{condition}")
@@ -167,6 +169,13 @@ def run_evaluation(questions: list[dict], generators: dict, run: dict, path: Pat
             if not saved or saved.get("huella") != current:
                 pending.append((question, condition, generator, current))
                 outdated += bool(saved)
+            elif saved["segundos"] is not None:       # las que no cupieron no tienen respuesta
+                verdict = grade(question, saved["respuesta"])
+                regraded += verdict["acierto"] != saved["acierto"]
+                saved.update(verdict)
+    save_run(run, path)
+    if regraded:
+        on_progress(f"Al volver a corregir lo guardado han cambiado {regraded} veredictos.")
     if outdated:
         on_progress(f"Aviso: {outdated} respuestas guardadas ya no valen (ha cambiado el prompt, "
                     "los manuales o las preguntas) y se van a sustituir.")
@@ -209,10 +218,11 @@ def build_report(questions: list[dict], run: dict, conditions) -> str:
         return [e["segundos"] for _, e in entries if e["segundos"] is not None]
 
     settings = run["ajustes"]
+    version = f", versión {settings['version'][:12]}" if settings.get("version") else ""
     dates = sorted(e["fecha"] for entries in columns.values() for _, e in entries)
     lines = [
         "# Medición con preguntas de programación", "",
-        f"- Modelo: {settings['modelo']} (motor {settings['motor']}), temperatura 0",
+        f"- Modelo: {settings['modelo']}{version} (motor {settings['motor']}), temperatura 0",
         f"- Límites: contexto {settings['contexto']} tokens, respuesta {settings['respuesta']}",
         f"- Fecha: {dates[0]} a {dates[-1]}" if dates else "- Fecha: sin respuestas",
         f"- Manuales: {run['manuales']}",
