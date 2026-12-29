@@ -111,10 +111,13 @@ def test_another_folder_does_not_wipe_the_index_unless_pruning(docs, store, tmp_
 
 def test_unsupported_files_and_dependency_folders_are_skipped(docs, store):
     (docs / "foto.png").write_bytes(b"x")
-    for folder in (".git", ".venv", "node_modules", "__pycache__", "entorno", "lib/site-packages"):
+    (docs / "~$informe.docx").write_bytes(b"x")
+    for folder in (".git", ".venv", "node_modules", "bower_components", "__pycache__", "entorno",
+                   "conda", "lib/site-packages"):
         (docs / folder).mkdir(parents=True)
         (docs / folder / "x.md").write_text("# no", encoding="utf-8")
     (docs / "entorno" / "pyvenv.cfg").write_text("")
+    (docs / "conda" / "conda-meta").mkdir()
 
     report, _ = run(docs, store)
 
@@ -234,6 +237,25 @@ def test_interrupted_run_is_completed_by_the_next_one(docs, store, monkeypatch, 
     run(docs, store)
 
     assert contents(store) == complete
+
+
+def test_interrupted_run_with_removed_documents_is_completed_by_the_next_one(docs, store, monkeypatch):
+    """El corte se lleva el único documento que el índice y la carpeta tenían en común."""
+    run(docs, store)
+    (docs / "a.md").write_text("# C\n\ntres", encoding="utf-8")
+    (docs / "b.py").unlink()
+
+    def upsert(**kwargs):
+        raise Interrupted
+
+    monkeypatch.setattr(store.client, "upsert", upsert)
+    with pytest.raises(Interrupted):
+        run(docs, store)
+    monkeypatch.undo()
+
+    run(docs, store)
+
+    assert contents(store) == ["# C\n\ntres"]
 
 
 def test_change_in_chunking_reprocesses_everything(docs, store, monkeypatch):

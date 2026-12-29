@@ -22,8 +22,10 @@ from src.processing.text_splitter import RecursiveTextSplitter
 
 logger = logging.getLogger(__name__)
 
-# Además de las ocultas (.git, .venv, cachés) y los entornos virtuales (tienen pyvenv.cfg).
-IGNORED_DIRS = {"node_modules", "__pycache__", "site-packages", "venv"}
+# Además de las ocultas (.git, .venv, cachés) y los entornos de Python.
+IGNORED_DIRS = {"node_modules", "bower_components", "__pycache__", "site-packages", "venv"}
+ENVIRONMENT_MARKS = ("pyvenv.cfg", "conda-meta")
+OFFICE_LOCK_PREFIX = "~$"  # lo que Office deja junto a un documento abierto
 
 
 class WouldEmptyIndexError(Exception):
@@ -67,11 +69,11 @@ def _find_documents(root: Path, extensions) -> Tuple[Dict[str, Path], List[Tuple
         dirs[:] = [
             d for d in dirs
             if not d.startswith(".") and d not in IGNORED_DIRS
-            and not os.path.isfile(os.path.join(folder, d, "pyvenv.cfg"))
+            and not any(os.path.exists(os.path.join(folder, d, mark)) for mark in ENVIRONMENT_MARKS)
         ]
         for name in names:
             path = Path(folder, name)
-            if path.suffix.lower() in extensions:
+            if path.suffix.lower() in extensions and not name.startswith(OFFICE_LOCK_PREFIX):
                 files[path.relative_to(root).as_posix()] = path
     return dict(sorted(files.items())), unreadable
 
@@ -100,9 +102,19 @@ def sync_library(
         raise WouldEmptyIndexError(f"Ningún documento del índice está en {root}. ¿Es otra carpeta?")
     report = SyncReport(failed=list(unreadable_dirs))
 
+    # Antes de procesar: si un corte dejara solo documentos que ya no están, la siguiente
+    # ejecución creería que es otra carpeta.
+    missing = indexed.keys() - set(map(document_id_from_source, files))
+    hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable_dirs)  # "." es la raíz
+    for document_id in sorted(missing, key=lambda id_: indexed[id_]["source"]):
+        source = indexed[document_id]["source"]
+        if not source.startswith(hidden):
+            store.delete_by_document(document_id)
+            report.removed.append(source)
+
     for source, path in files.items():
         document_id = document_id_from_source(source)
-        previous = indexed.pop(document_id, None)
+        previous = indexed.get(document_id)
         # Un corte deja menos fragmentos de los anotados; los índices antiguos no anotan nada.
         partial = previous is not None and previous["document_chunks"] not in (None, previous["chunks"])
         try:
@@ -134,10 +146,4 @@ def sync_library(
         (report.updated if previous else report.added).append(source)
         logger.info("%s -> %d chunks", source, len(chunks))
 
-    # Lo que queda en `indexed` no está en la carpeta, salvo lo que no se ha podido recorrer.
-    hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable_dirs)  # "." es la raíz
-    for document_id, document in sorted(indexed.items(), key=lambda item: item[1]["source"]):
-        if not document["source"].startswith(hidden):
-            store.delete_by_document(document_id)
-            report.removed.append(document["source"])
     return report
