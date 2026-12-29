@@ -21,7 +21,7 @@ local-llm-rag/
 ├── scripts/                     # Utilidades ejecutables con `uv run python -m scripts.<nombre>`
 │   ├── download_models.py       # Descarga por adelantado de los modelos que falten en models/
 │   ├── model.py                 # Enseña el modelo en uso y los instalados, o cambia de modelo
-│   ├── ingest.py                # Ingesta -> chunking -> embeddings -> indexación en Qdrant (--docs-dir, --index-dir, --collection)
+│   ├── ingest.py                # Pone al día el índice con la carpeta de documentos (--docs-dir, --index-dir, --collection, --prune)
 │   ├── dump_chunks.py           # Vuelca los chunks de un índice a jsonl (referencia para anclar el dataset de evaluación)
 │   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
 │   ├── run_eval.py              # Evaluación de recuperación (semántica, léxica, híbrida) -> JSON en tests/eval/results/
@@ -32,7 +32,8 @@ local-llm-rag/
 ├── models/                      # Modelos descargados para uso offline (no versionar)
 ├── src/
 │   ├── model_paths.py           # Configuración ([modelos]): leer, validar y guardar en config.local.toml; local_model_path(): carpeta en models/, descargando si falta
-│   ├── model_choice.py          # installed_models() y set_model(): consultar y cambiar el modelo desde cualquier cliente
+│   ├── model_choice.py          # installed_models(), set_model() e is_same_model(): consultar y cambiar el modelo desde cualquier cliente
+│   ├── sync.py                  # sync_library(): indexa solo lo nuevo o cambiado y borra lo que ya no está
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
 │   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
 │   │   ├── pipeline.py          # IngestionPipeline: extensión -> lector; con base_dir normaliza source y document_id (rutas relativas)
@@ -48,7 +49,7 @@ local-llm-rag/
 │   │   └── code_splitter.py     # Chunker basado en AST (Python)
 │   ├── embeddings/              # Embeddings e indexación vectorial (implementado)
 │   │   ├── embedder.py          # Embedder: multilingual-e5-small (CPU), prefijos query/passage
-│   │   └── vector_store.py      # VectorStore (Qdrant local) y chunk_to_payload
+│   │   └── vector_store.py      # VectorStore (Qdrant local, list_documents()) y chunk_to_payload
 │   ├── retrieval/               # Búsqueda híbrida (semántica + BM25 + RRF) (implementado)
 │   │   ├── base.py              # RetrievalResult
 │   │   ├── tokenizer.py         # Tokenizador de BM25 sensible a código (snake_case, camelCase)
@@ -82,6 +83,7 @@ local-llm-rag/
     ├── test_model_choice.py     # Consulta y cambio de modelo (Ollama simulado)
     ├── test_ollama.py           # Motor Ollama contra un servidor simulado, elección de motor y límites
     ├── test_ingestion.py        # Lectores, pipeline, rutas relativas, document_id estable y fábrica
+    ├── test_sync.py             # Actualización de la biblioteca (embedder simulado, Qdrant en carpeta temporal)
     ├── test_processing.py       # Pruebas del módulo de procesamiento
     ├── test_embeddings.py       # Pruebas de embeddings y almacén vectorial (Qdrant)
     ├── test_retrieval.py        # Pruebas de recuperación: tokenizador, RRF, BM25 y búsqueda híbrida
@@ -143,6 +145,7 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 
 - `Embedder` (`src/embeddings/embedder.py`): recibe textos y devuelve vectores normalizados de 384 dimensiones; aplica los prefijos `passage:` (chunks) y `query:` (consultas).
 - `VectorStore` (`src/embeddings/vector_store.py`): recibe `Chunk` y sus vectores. `chunk_to_payload` convierte el `Chunk` en el payload de Qdrant (`content`, `chunk_id`, `document_id`, `source`, `content_type`, `language`, `start_line`, `end_line`, `section`, `parent`, `format` y `extra_info`). Devuelve resultados como diccionarios con `id`, `score` y `payload`, que consume la capa de recuperación. Se construye con `collection_name` y `persist_dir`, lo que permite mantener un índice de desarrollo y otro de evaluación (cada carpeta se bloquea por separado).
+- `sync_library` (`src/sync.py`): pone el índice al día con la carpeta de documentos y devuelve un `SyncReport` sin escribir en pantalla, para que lo usen el script y la API. Además del payload del chunk, cada punto guarda `content_hash` (huella del archivo), `index_version` (huella del modelo de embeddings y del código de `src/ingestion/`, `src/processing/` y `embedder.py`) y `document_chunks` (fragmentos del documento). Un documento se vuelve a procesar si alguna no coincide o faltan fragmentos; así se cubren los cambios, los cortes a medias y los índices anteriores, que no tienen marcas. `VectorStore.list_documents()` las lee agrupadas por documento. No se guarda ningún registro aparte del índice.
 - `RetrievalResult` (`src/retrieval/base.py`): resultado de la recuperación, con `chunk_id`, `score`, `payload` (el del `Chunk` indexado) y la trazabilidad por buscador (`semantic_rank`, `lexical_rank`, `semantic_score`, `lexical_score`). `BM25Index.search` devuelve diccionarios con el mismo formato que `VectorStore.search` (`id`, `score`, `payload`), y `HybridRetriever` ofrece `search_semantic`, `search_lexical` y `search_hybrid`, que devuelven `list[RetrievalResult]`. Un futuro reranker se aplicaría sobre la salida de `search_hybrid`.
 
 - `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`, `max_history_tokens=500`, `max_new_tokens=512`). `contexto` y `respuesta` de la configuración cambian el primero y el último. Con Transformers se miden con el tokenizador del modelo (exactos); con Ollama, por estimación.

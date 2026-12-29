@@ -109,7 +109,7 @@ Decisión de arquitectura definitiva:
 * **Datos:** documentos originales en `data/documents/`; índice persistente en `data/indexes/qdrant_db/` (no se versiona). El constructor de `VectorStore` acepta `collection_name` y `persist_dir`; la Fase 6 usa un segundo índice, `data/indexes/eval_qdrant_db/`, para la evaluación.
 * **Estructura de archivos implementada:**
   - `src/embeddings/embedder.py`: `Embedder`. Carga el modelo en CPU, aplica los prefijos `passage:` y `query:`, normaliza los vectores (384 dimensiones), fija `max_seq_length` en 512 tokens, avisa en el log de los fragmentos que se truncarían y expone `count_tokens()`.
-  - `src/embeddings/vector_store.py`: `VectorStore` y `chunk_to_payload`. Qdrant local con distancia coseno, `add_chunks` (`upsert` por lotes), `delete_by_document`, `search` (con filtros por metadatos, mediante `query_points`), `scroll_all` (recorrido de la colección para construir BM25 en la Fase 4), `count` y `close`.
+  - `src/embeddings/vector_store.py`: `VectorStore` y `chunk_to_payload`. Qdrant local con distancia coseno, `add_chunks` (`upsert` por lotes), `delete_by_document`, `list_documents`, `search` (con filtros por metadatos, mediante `query_points`), `scroll_all` (recorrido de la colección para construir BM25 en la Fase 4), `count` y `close`.
   - `tests/test_embeddings.py`: 8 pruebas unitarias, todas superadas.
 * **Decisiones de implementación:**
   - Los puntos usan un UUID determinista (`uuid5`) derivado de `chunk_id`, de modo que reindexar el mismo chunk no duplica puntos.
@@ -123,6 +123,7 @@ Decisión de arquitectura definitiva:
 * **Nota de adaptación tecnológica:** el índice de PyTorch `cu130` alojaba una copia antigua de `urllib3` (1.26.13) y uv, por defecto, solo consulta el primer índice que contiene un paquete. Todas las versiones modernas de `qdrant-client` exigen `urllib3>=1.26.14`, por lo que no había solución y se resolvía la 1.0.1. Se ha declarado el índice con `explicit = true`, de modo que solo se usa para `torch`; el resto de paquetes proceden de PyPI. `torch` se mantiene en 2.14.1+cu130 con CUDA operativa.
 * **Registrado en la Fase 5 (`scripts/ingest.py`, corpus de prueba de 9 archivos: los tres `.md` del proyecto y 6 archivos de `src/retrieval/`):** 180 chunks indexados, 2 de ellos sobre los 512 tokens del modelo (1,1 %, ambos funciones largas de código que se truncan al embeber) y 7,1 s de embeddings en CPU (unos 40 ms por chunk).
 * **Validación de calidad de recuperación:** la primera comparación de `intfloat/multilingual-e5-small` con BM25 y la búsqueda híbrida se hizo en la Fase 6 (línea base provisional sobre un dataset en borrador). Pendiente de registrar los resultados formales tras revisar el dataset.
+* **Actualización de la biblioteca:** `scripts/ingest.py` usa `sync_library` (`src/sync.py`): solo procesa los documentos nuevos o cambiados (o troceados con otra versión), borra los que ya no están, omite formatos sin lector y carpetas de entornos, dependencias y cachés, informa de los ilegibles y no vacía el índice sin `--prune`. Cubierto por `tests/test_sync.py`.
 * **Resultado:** índice vectorial local consultable y persistente.
 * **Estado de la fase:** FINALIZADA.
 
@@ -255,7 +256,7 @@ Decisión de arquitectura definitiva:
 * **Ubicación:** `src/api/`.
 * **Tecnologías:** FastAPI, REST y Server-Sent Events (SSE).
 * **Entrada disponible de la Fase 5:** `RAGGenerator.answer()` y `RAGGenerator.answer_stream()` (emite `("token", str)` y `("done", GenerationResult)`). El modo local de Qdrant admite un único proceso, y `generate_stream` es un generador síncrono: habrá que ejecutarlo fuera del bucle de eventos de FastAPI.
-* **Gestión de documentos (v1, colección general):** endpoints para subir o reemplazar, listar (con su número de chunks) y borrar documentos, con ingesta en segundo plano y estado de progreso (embeber en CPU cuesta unos 40 ms por chunk). La API será el único proceso que abra `VectorStore` y tras cada alta o baja llamará a `HybridRetriever.refresh()`. Requiere añadir `list_documents()` a `VectorStore` (hoy solo existe `scroll_all`).
+* **Gestión de documentos (v1, colección general):** endpoints para subir o reemplazar, listar (con su número de chunks) y borrar documentos, con ingesta en segundo plano y estado de progreso (embeber en CPU cuesta unos 40 ms por chunk). La API será el único proceso que abra `VectorStore` y tras cada alta o baja llamará a `HybridRetriever.refresh()`. Reutiliza `sync_library` y `VectorStore.list_documents()`.
 * **Resultado:** API capaz de gestionar solicitudes y coordinar el acceso al motor RAG.
 
 ## Fase 8. Interfaz web
@@ -273,7 +274,6 @@ Decisión de arquitectura definitiva:
 * Flujos de metodologías ágiles (user stories) y enfoque de programación orientada a modelos: flujos de varios pasos (analizar, descomponer, generar, validar, iterar) con estado, ramas y reintentos.
 * Valorar LangGraph, y LangChain si aporta algo, para esos flujos. Los pasos de `src/generation/` son funciones separadas y podrían envolverse como nodos de un grafo sin reescribirse. Aplazado, no descartado.
 * Documentos por proyecto (v2): etiqueta de proyecto en el payload y filtro en la recuperación; el asistente podría consultar el código del proyecto activo. En la v1 el código del proyecto de trabajo se ingiere en la colección general.
-* Ingesta incremental: ignorar carpetas como `.venv/`, `.git/`, `node_modules/` o `__pycache__/`, omitir en silencio las extensiones sin lector, un `--prune` que borre del índice los documentos cuyo archivo ya no existe y llamar a `refresh()` de BM25 tras reindexar.
 * Más gramáticas de Tree-sitter: el chunker por AST solo cubre Python, y el resto del código se trata como texto.
 * Si la colección crece (bibliotecas de manuales), valorar Qdrant como servidor local; el límite práctico del modo local no se ha medido.
 
@@ -287,7 +287,7 @@ Decisión de arquitectura definitiva:
 * **Fase 5:** la deuda técnica de rutas absolutas y de registro de lectores se marca como resuelta en la Fase 6.0.
 * **Fases 1 y 3:** se anotan `factory.py` y `base_dir` (Fase 1), y el segundo índice de evaluación y los parámetros de `VectorStore` (Fase 3).
 * **Fases 7 y 8:** se añade la gestión de documentos de la colección general.
-* **Líneas futuras:** documentos por proyecto (v2), ingesta incremental, más gramáticas y Qdrant como servidor.
+* **Líneas futuras:** documentos por proyecto (v2), más gramáticas y Qdrant como servidor.
 
 **2. Decisiones reflejadas:**
 
