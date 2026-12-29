@@ -1,12 +1,16 @@
 """La orden `preguntar`: índice real en carpeta temporal; embedder y generador simulados."""
+import _thread
+import io
 import os
 import subprocess
 import sys
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from src import cli
-from src.embeddings import embedder as embedder_module
 from src.embeddings.vector_store import VectorStore
 from src.generation.base import GenerationConfig
 from src.model_paths import ROOT
@@ -40,7 +44,8 @@ class WordCounter:
 
 @pytest.fixture(autouse=True)
 def fake_embedder(monkeypatch):
-    monkeypatch.setattr(embedder_module, "Embedder", FakeEmbedder)
+    # El módulo entero: importar el de verdad carga torch.
+    monkeypatch.setitem(sys.modules, "src.embeddings.embedder", SimpleNamespace(Embedder=FakeEmbedder))
 
 
 @pytest.fixture
@@ -103,14 +108,15 @@ def test_fragments_are_shown_without_importing_the_generator(index):
     # En un proceso aparte: en este ya están importados el generador y la orden.
     script = """
 import sys
+from types import SimpleNamespace
 from src import cli
-from src.embeddings import embedder
 from tests.test_cli import FakeEmbedder
 
-embedder.Embedder = FakeEmbedder
+sys.modules["src.embeddings.embedder"] = SimpleNamespace(Embedder=FakeEmbedder)
 cli.main(sys.argv[1:])
 generator = {f"src.generation.{name}" for name in ("engine", "pipeline", "ollama", "llm")}
 assert not generator & set(sys.modules), generator & set(sys.modules)
+assert "torch" not in sys.modules
 """
     run = subprocess.run(
         [sys.executable, "-c", script, "¿Qué k usa?", "--fragmentos", "--index-dir", str(index)],
@@ -172,3 +178,115 @@ def test_redirected_output_is_utf8_from_any_folder(tmp_path):
 
     assert run.returncode == 1
     assert "No hay índice" in run.stderr.decode("utf-8")
+
+
+@pytest.fixture
+def closed(monkeypatch):
+    """Cuenta los cierres del índice."""
+    calls = []
+    close = VectorStore.close
+
+    def spy(store):
+        calls.append(store)
+        close(store)
+
+    monkeypatch.setattr(VectorStore, "close", spy)
+    return calls
+
+
+def test_index_is_closed_after_answering(index, monkeypatch, closed):
+    use_generator(monkeypatch, "Vale [S1].")
+
+    ask(index, "¿Qué k usa?")
+
+    assert len(closed) == 1
+
+
+def test_empty_index_is_closed(tmp_path, closed):
+    VectorStore(persist_dir=str(tmp_path)).close()
+    closed.clear()
+
+    error_of(tmp_path, "hola")
+
+    assert len(closed) == 1
+
+
+@pytest.mark.parametrize("failure, message", [
+    (KeyboardInterrupt(), "Cancelado."),
+    (RuntimeError("Respuesta incompleta."), "Error: Respuesta incompleta."),
+])
+def test_interrupted_answer_ends_its_line_and_closes_the_index(
+        index, monkeypatch, capsys, closed, failure, message):
+    def pieces():
+        yield "Vale"
+        raise failure
+
+    llm = use_generator(monkeypatch)
+    llm.pieces = pieces()
+
+    assert error_of(index, "hola") == message
+    assert capsys.readouterr().out == "Vale\n"
+    assert len(closed) == 1
+
+
+def test_ctrl_c_is_attended_while_the_model_has_not_answered(index, monkeypatch):
+    release = threading.Event()
+
+    def silent():
+        threading.Timer(0.5, _thread.interrupt_main).start()
+        release.wait(20)
+        yield "tarde"
+
+    llm = use_generator(monkeypatch)
+    llm.pieces = silent()
+    start = time.monotonic()
+    try:
+        assert error_of(index, "hola") == "Cancelado."
+    finally:
+        release.set()
+
+    assert time.monotonic() - start < 10
+
+
+def test_each_piece_is_shown_before_the_next_one_arrives(index, monkeypatch):
+    output = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    monkeypatch.setattr(sys, "stdout", output)
+    first_shown = threading.Event()
+    shown_in_time = []
+
+    def pieces():
+        yield "Primero "
+        deadline = time.monotonic() + 5
+        while b"Primero" not in output.buffer.getvalue() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        shown_in_time.append(b"Primero" in output.buffer.getvalue())
+        yield "segundo [S1]."
+
+    llm = use_generator(monkeypatch)
+    llm.pieces = pieces()
+
+    ask(index, "hola")
+
+    assert shown_in_time == [True]
+
+
+@pytest.mark.parametrize("damage", ["storage", "meta", "dimension"])
+def test_damaged_or_foreign_index_says_what_to_do(index, damage):
+    if damage == "storage":
+        next(index.glob("collection/*/storage.sqlite")).write_bytes(b"roto" * 100)
+    elif damage == "meta":
+        (index / "meta.json").write_text("{}", encoding="utf-8")
+    else:
+        other = index.parent / "otro"
+        VectorStore(persist_dir=str(other), vector_size=4).close()
+        index = other
+
+    first = error_of(index, "hola")
+
+    assert "dañado o se creó con otro modelo" in first and "scripts.ingest" in first
+    # Sin cerrar tras el fallo, la segunda vez diría que está en uso.
+    if damage == "dimension":
+        with pytest.raises(ValueError) as kept:
+            VectorStore(persist_dir=str(index))
+        assert "dimensión" in str(kept.value)
+        assert error_of(index, "hola") == first

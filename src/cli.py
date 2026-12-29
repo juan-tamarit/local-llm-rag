@@ -2,6 +2,9 @@
 import argparse
 import sys
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Thread
+from typing import Iterator
 
 from src.generation.base import GenerationConfig, GenerationResult, Mode
 from src.index_access import DEFAULT_INDEX_DIR, open_index
@@ -24,7 +27,7 @@ def main(argv: list[str] | None = None) -> None:
     except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     except KeyboardInterrupt:
-        sys.exit("\nCancelado.")
+        sys.exit("Cancelado.")
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -62,12 +65,55 @@ def _print_answer(retriever: HybridRetriever, question: str, mode: Mode) -> None
     from src.generation.engine import load_generator
     from src.generation.pipeline import RAGGenerator
 
-    generator = RAGGenerator(retriever, *load_generator())
-    for kind, value in generator.answer_stream(question, mode):
-        if kind == "token":
-            print(value, end="", flush=True)
-        else:
-            _print_sources(value)
+    llm, counter, config = load_generator()
+    generator = RAGGenerator(retriever, _InterruptibleLLM(llm), counter, config)
+    answering = False
+    try:
+        for kind, value in generator.answer_stream(question, mode):
+            if kind == "token":
+                print(value, end="", flush=True)
+                answering = True
+            else:
+                _print_sources(value)
+    except BaseException:
+        if answering:
+            print(flush=True)  # el aviso del error no debe quedar pegado a la respuesta
+        raise
+
+
+class _InterruptibleLLM:
+    """El generador, sin que esperar al modelo impida cancelar con Ctrl+C."""
+
+    def __init__(self, llm):
+        self.llm = llm
+
+    def generate_stream(self, messages: list[dict], **options) -> Iterator[str]:
+        return _read_in_background(self.llm.generate_stream(messages, **options))
+
+
+def _read_in_background(pieces: Iterator[str]) -> Iterator[str]:
+    # En Windows, Ctrl+C no se atiende mientras el hilo principal espera datos de la red.
+    received: Queue = Queue()
+
+    def read() -> None:
+        try:
+            for piece in pieces:
+                received.put((piece, None))
+            received.put((None, None))
+        except BaseException as exc:
+            received.put((None, exc))
+
+    Thread(target=read, daemon=True).start()
+    while True:
+        try:
+            piece, error = received.get(timeout=0.2)  # sin plazo tampoco atendería Ctrl+C
+        except Empty:
+            continue
+        if error:
+            raise error
+        if piece is None:
+            return
+        yield piece
 
 
 def _print_sources(result: GenerationResult) -> None:
