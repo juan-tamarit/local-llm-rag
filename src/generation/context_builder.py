@@ -28,7 +28,11 @@ def sanitize(text: str) -> str:
     return _DELIMITERS.sub(lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
 
 def format_chunk(ref: str, payload: dict) -> str:
-    lines = [f"[DOCUMENT {ref}]", f"Source: {payload.get('source', '')}"]
+    # El nombre de un archivo del proyecto también es dato ajeno.
+    source = sanitize(payload.get("source", ""))
+    lines = [f"[DOCUMENT {ref}]", f"Source: {source}"]
+    if payload.get("origin") == "project":
+        lines.append("Origin: current code of the user's project")
     ctype = payload.get("content_type")
     if ctype:
         lines.append(f"Type: {ctype}")
@@ -69,6 +73,7 @@ def build_context(
             source=r.payload.get("source", ""),
             start_line=r.payload.get("start_line"),
             end_line=r.payload.get("end_line"),
+            origin=r.payload.get("origin", "manual"),
         ))
         used += n
     return selected
