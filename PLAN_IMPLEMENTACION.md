@@ -271,7 +271,7 @@ Decisión de arquitectura definitiva:
 
 ## Líneas futuras
 
-* Cliente CLI y integración con VS Code, como clientes de la API de la Fase 7 (no requieren cambios en el motor RAG).
+* Integración con VS Code, como cliente de la API de la Fase 7 (no requiere cambios en el motor RAG). La terminal ya se usa con la orden `preguntar` (`src/cli.py`), que abre el índice directamente.
 * Flujos de metodologías ágiles (user stories) y enfoque de programación orientada a modelos: flujos de varios pasos (analizar, descomponer, generar, validar, iterar) con estado, ramas y reintentos.
 * Valorar LangGraph, y LangChain si aporta algo, para esos flujos. Los pasos de `src/generation/` son funciones separadas y podrían envolverse como nodos de un grafo sin reescribirse. Aplazado, no descartado.
 * Documentos por proyecto (v2): etiqueta de proyecto en el payload y filtro en la recuperación; el asistente podría consultar el código del proyecto activo. En la v1 el código del proyecto de trabajo se ingiere en la colección general.

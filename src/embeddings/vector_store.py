@@ -55,7 +55,11 @@ class VectorStore:
 
         logger.info("Abriendo Qdrant local en '%s'", self.persist_dir)
         self.client = QdrantClient(path=str(self.persist_dir))
-        self._init_collection()
+        try:
+            self._init_collection()
+        except BaseException:
+            self.client.close()  # si no, la carpeta sigue bloqueada para este proceso
+            raise
 
     def _init_collection(self) -> None:
         names = [c.name for c in self.client.get_collections().collections]
