@@ -34,8 +34,10 @@ _IGNORANCE = re.compile(
     r"|hay (?:información|documentación|ninguna?\b|constancia)|existe|reconozco"
     r"|(?:es|parece)(?: ser)? (?:una? )?\w* ?(?:estándar|conocid|oficial|real)"
     r"|(?:está|aparece|figura|se menciona|se describe|se documenta|lo (?:explican|cubren)))"
+    r"|no (?:contienen?|incluyen?|mencionan?|explican?|documentan?)\b|no puedo responder"
     r"|desconozco|sin información"
-    r"|(?:do not|don't|cannot|can't) (?:know|find|confirm|determine|verify|recogni[sz]e)"
+    r"|(?:do not|don't|does not|cannot|can't) "
+    r"(?:know|find|confirm|determine|verify|recogni[sz]e|contain|mention|answer)"
     r"|not (?:aware|familiar|sure|documented|covered|mentioned|a (?:standard|known|real))"
     r"|no (?:information|documentation|such)|does(?: not|n't) (?:exist|appear|mention|cover)",
     re.IGNORECASE)

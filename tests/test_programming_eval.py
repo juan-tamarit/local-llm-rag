@@ -71,6 +71,9 @@ def test_extrae_el_bloque_que_define_lo_pedido():
     ("No se encontraron documentos del proyecto. Se configura con `timeout=5`.", False),
     ("No project documents were found. It frees memory lazily.", False),
     ("Acepta dos iterables y devuelve un iterador.", False),
+    ("Los documentos proporcionados no contienen información sobre esa función.", True),
+    ("Por lo tanto, no puedo responder sobre esta función.", True),
+    ("The documents do not mention that option.", True),
 ])
 def test_reconocer_que_no_lo_sabe(answer, expected):
     assert programming.admits_ignorance(answer) is expected
