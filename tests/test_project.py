@@ -102,7 +102,8 @@ SECRETS = [".env", ".env.local", "prod.env", "clave.pem", "server.key", "id_rsa"
            "config/credentials.json", ".ssh/config", "secrets/prod.toml", "credentials-prod.toml",
            "secrets_prod.toml", "my_secrets.toml", "client_secret_123.json", ".env-prod",
            ".env_local", ".kube/config", ".docker/config.json", "terraform.tfvars", ".htpasswd",
-           "secrets.py", "credentials/prod.toml", ".ENV", "Secrets.TOML"]
+           "secrets.py", "secrets.prod.py", "credentials.local.ts", ".secrets.dev.js",
+           "credentials/prod.toml", ".ENV", "Secrets.TOML"]
 
 
 @pytest.mark.parametrize("name", SECRETS)

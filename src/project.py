@@ -175,7 +175,7 @@ def _git_program(root: Path) -> str | None:
 
 def _git_files(git: str | None, folder: Path, notices: list[str]) -> list[Path]:
     if not git:
-        raise RuntimeError("No encuentro git en el PATH.")
+        raise RuntimeError("No encuentro git en el PATH, o está dentro de la carpeta del proyecto y no se usa.")
     command = [git, "--no-pager", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}",
                "-C", str(folder), "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     env = {k: v for k, v in os.environ.items() if k not in GIT_REDIRECTIONS}
@@ -261,10 +261,9 @@ def _is_secret(relative: Path) -> bool:
         return True
     if folders[-1:] == [".docker"] and name == "config.json":
         return True
-    stem, extension = os.path.splitext(name)
-    if stem.lstrip(".") in SECRET_WORDS:
+    if name.lstrip(".").split(".")[0] in SECRET_WORDS:
         return True
-    return extension not in CODE_EXTENSIONS_WITH_ANY_NAME and (
+    return os.path.splitext(name)[1] not in CODE_EXTENSIONS_WITH_ANY_NAME and (
         not SECRET_WORDS.isdisjoint(re.split(r"[^a-z]+", name)) or "credentials" in folders)
 
 
