@@ -130,6 +130,9 @@ uv run python -m scripts.manuals python react     # descarga los elegidos
 uv run python -m scripts.ingest                   # los indexa
 ```
 
+Indexar el catálogo entero son unos 67.000 fragmentos: en un portátil sin gráfica
+cuenta con varias horas. Se puede interrumpir y seguir después.
+
 Hay manuales de Python, TypeScript, JavaScript, React y PostgreSQL, todos en
 inglés. Se guardan en `data/documents/manuales/`, uno por carpeta, y no se suben
 al repositorio. Repetir la descarga actualiza el manual; si falla, se queda el que

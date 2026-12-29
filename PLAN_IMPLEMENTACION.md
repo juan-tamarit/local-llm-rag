@@ -247,7 +247,7 @@ Decisión de arquitectura definitiva:
   - Revisar los grados de las 14 preguntas marcadas con `uncertain` y las respuestas esperadas de las preguntas de código; ampliar las consultas sin respuesta (hoy 3) y subir la versión del dataset a `1.0`.
   - Repetir la línea base con el dataset revisado y comprobar que dos ejecuciones dan las mismas métricas.
   - Completar 6.4 y 6.5.
-  - Decidir qué manuales se añaden al corpus (lenguaje, formato, idioma y licencia) y medir la escala con miles de chunks (tiempo de embeddings, `refresh()` de BM25, memoria y latencia de consulta).
+  - Decidir si los manuales del catálogo (`src/manuals.py`) entran en el corpus y medir la escala con miles de chunks (tiempo de embeddings, `refresh()` de BM25, memoria y latencia de consulta).
 * **Resultado esperado:** ejecuciones reproducibles y resultados en JSON que permitan comparar configuraciones.
 
 ## Fase 7. API backend

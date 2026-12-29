@@ -867,7 +867,7 @@ Las siguientes cuestiones deberán resolverse mediante pruebas y evaluación:
 - Ajustar con la evaluación los presupuestos de la Fase 5: 512 tokens de respuesta, 500 de historial, 2.500 de contexto RAG y máximo de 5 fragmentos.
 - Medir los defectos de chunking observados en el volcado (títulos como chunks de una línea, `section` casi vacío en los `.md`, chunks de clase solapados con los de sus métodos) y decidir con datos si se modifica el chunker.
 - Reconstruir el índice de desarrollo con los documentos actuales (el usado en la última prueba de humo contenía versiones antiguas) y confirmar la suite de pruebas completa tras la Fase 6.0.
-- Elegir los manuales de la colección general (lenguaje, formato, idioma y licencia) y medir la escala con miles de chunks.
+- Medir la escala de la colección general con el catálogo de manuales completo (`src/manuals.py`: Python, TypeScript, JavaScript, React y PostgreSQL, unos 67.000 chunks).
 - Implementar la gestión de documentos de la colección general (§8.5): ingesta en segundo plano con estado de progreso, sobre `sync_library`.
 - Registrar la versión exacta de `transformers` y `accelerate` (ver `uv.lock`).
 - Reconsiderar LangChain / LangGraph cuando se aborden flujos con estado (user stories, programación orientada a modelos, comportamiento agéntico).
