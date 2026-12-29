@@ -783,6 +783,8 @@ Se prestará especial atención al comportamiento del modelo ante tres situacion
 - **Información no disponible:** debe reconocer la insuficiencia de información documental y diferenciar los posibles complementos basados en conocimientos generales.
 - **Información parcialmente disponible:** debe responder únicamente a las cuestiones que pueda justificar e identificar las limitaciones del contexto.
 
+> **Estado (preguntas de programación, #13):** `scripts/run_programming_eval.py` mide con y sin manuales ejecutando el código generado (aciertos, tiempos, respuestas cortadas, citas, idioma y abstención estimada). Falta la medición completa.
+>
 > **Estado (Fase 6, pendiente):** primero comprobaciones automáticas, sin LLM-juez: tasa de respuestas con cita válida, referencias inválidas, abstención (alta en `no`, baja en `yes`), idioma, copia del contexto y caracteres CJK, separando el fallo de recuperación del de generación. Faithfulness y Citation Accuracy semántica se revisarán a mano sobre una muestra. Una prueba de humo tras la Fase 6.0 (4 consultas, índice de desarrollo desactualizado) reprodujo las limitaciones de la Fase 5; el detalle está en `PLAN_IMPLEMENTACION.md`.
 
 ### 11.5. Evaluación End-to-End

@@ -164,6 +164,33 @@ Desde cualquier otra carpeta, indica dónde está el proyecto:
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
 
+## Medir un modelo
+
+Para saber si el modelo configurado es suficiente para trabajar, se le hacen 27
+preguntas propias (Python, SQL, arreglar o ampliar código de varios archivos y
+cuatro sobre cosas inventadas) con y sin manuales:
+
+``` bash
+uv run python -m scripts.run_programming_eval --index-dir data/indexes/qdrant_db
+```
+
+`--index-dir` es el índice con los manuales; sin él solo se mide «sin manuales»
+y el informe lo dice. Puede tardar horas en un ordenador sin gráfica. Si la
+interrumpes, la misma orden continúa donde se quedó; lo que dependa de un prompt,
+unos manuales o unas preguntas que hayan cambiado se avisa y se repite; lo demás
+se vuelve a corregir sin preguntar otra vez al modelo. Con
+`--ids py-01 sql-01` se prueban unas pocas. El informe (`.md`) y cada respuesta
+(`.json`) quedan en `tests/eval/results/`; las mediciones con `--ids` o sin
+manuales tienen su propio informe y no pisan el completo.
+
+> **Aviso: se ejecuta en tu ordenador el código que genera el modelo.** Cada
+> respuesta se prueba en un proceso aparte, en una carpeta temporal, con límite
+> de tiempo (10 s, que mata también a los procesos que lance; en Linux y macOS, no
+> a los que abran su propia sesión), memoria limitada (en Windows) y sin tus
+> variables de entorno. **No es un entorno aislado:** ese
+> código tiene tus permisos, así que puede leer, cambiar o borrar tus archivos y
+> usar la red. Si no te fías del modelo, mide en una máquina virtual.
+
 ## Estado del desarrollo
 
 El diseño inicial del stack, la arquitectura y el orden de
