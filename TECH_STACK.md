@@ -622,7 +622,7 @@ La arquitectura resultante permitirá utilizar el mismo motor RAG desde diferent
 
 ### 8.5. Alcance de la v1: colección general y gestión de documentos
 
-En la v1 el sistema trabajará con una única colección general: manuales de lenguajes de programación, guías de buenas prácticas. El código del proyecto en el que se esté trabajando no se ingiere: se lee en directo en cada petición, se busca en él por palabras (BM25, porque calcular embeddings de todo el proyecto costaría minutos por pregunta) y nunca se guarda en el índice. Los proyectos sirven para organizar las conversaciones y fijar el modo (`PROGRAMMER` o `CONSULTANT`, §7.1); los documentos por proyecto quedan para la v2.
+En la v1 el sistema trabajará con una única colección general: manuales de lenguajes de programación y guías de buenas prácticas. El código del proyecto en el que se esté trabajando no se ingiere: se lee en directo en cada petición, se busca en él por palabras (BM25, porque calcular embeddings de todo el proyecto costaría minutos por pregunta) y nunca se guarda en el índice. Los proyectos sirven para organizar las conversaciones y fijar el modo (`PROGRAMMER` o `CONSULTANT`, §7.1); los documentos por proyecto quedan para la v2.
 
 La aplicación web incluirá una sección para añadir y quitar documentos de la colección, apoyada en endpoints de la API (subir o reemplazar, listar con su número de chunks y borrar). Condiciones de diseño:
 
