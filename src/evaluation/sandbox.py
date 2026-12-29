@@ -2,8 +2,8 @@
 
 No es una jaula: el código conserva los permisos de quien lanza la medición, así que puede
 leer y escribir fuera de la carpeta temporal y usar la red. Solo se limita el tiempo, la
-memoria (en Windows), la salida guardada, los procesos que deja vivos y las variables de
-entorno que recibe.
+memoria (en Windows), la salida guardada, los procesos que deja vivos (en Linux y macOS, no
+los que abran su propia sesión) y las variables de entorno que recibe.
 """
 from __future__ import annotations
 
@@ -23,7 +23,10 @@ MAX_MEMORY = 1024 ** 3        # bytes entre todos los procesos
 
 # Espera una línea antes de ejecutar nada: da tiempo a meter el proceso en su grupo,
 # de modo que todo lo que lance quede dentro.
-_BOOT = "input(); import runpy; runpy.run_path('prueba.py', run_name='__main__')"
+# Esa línea es la marca de éxito: llega por la entrada estándar para que el código probado no
+# pueda leerla de ningún archivo, y solo se imprime si las pruebas terminan.
+_BOOT = ("marca = input(); import runpy; "
+         "runpy.run_path('prueba.py', run_name='__main__'); print(marca)")
 
 
 @dataclass(frozen=True)
@@ -37,9 +40,9 @@ def run_checks(files: dict[str, str], test: str, timeout: float = TIMEOUT) -> Ch
     # El código podría salir con éxito antes de llegar a las comprobaciones: solo vale esta marca.
     passed = f"PRUEBAS-SUPERADAS-{uuid.uuid4().hex}"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
-        for name, content in {**files, "prueba.py": f"{test}\nprint({passed!r})\n"}.items():
+        for name, content in {**files, "prueba.py": test}.items():
             Path(folder, name).write_text(content, encoding="utf-8")
-        code, output = _run(folder, timeout)
+        code, output = _run(folder, passed, timeout)
     if code is None:
         return CheckResult(False, f"superó el límite de {timeout:g} s")
     if code == 0 and passed in output:
@@ -47,7 +50,7 @@ def run_checks(files: dict[str, str], test: str, timeout: float = TIMEOUT) -> Ch
     return CheckResult(False, output.strip()[-600:] or f"terminó con código {code}")
 
 
-def _run(folder: str, timeout: float) -> tuple[int | None, str]:
+def _run(folder: str, marker: str, timeout: float) -> tuple[int | None, str]:
     """(código de salida, o None si se agotó el tiempo; final de la salida)."""
     env = {"TEMP": folder, "TMP": folder, "TMPDIR": folder}
     if os.name == "nt":
@@ -72,7 +75,7 @@ def _run(folder: str, timeout: float) -> tuple[int | None, str]:
     try:
         kill_tree = _group(process)
         reader.start()
-        process.stdin.write(b"\n")
+        process.stdin.write(f"{marker}\n".encode())
         process.stdin.close()
         try:
             code = process.wait(timeout)
