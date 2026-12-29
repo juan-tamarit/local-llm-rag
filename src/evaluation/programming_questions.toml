@@ -3,7 +3,7 @@
 #
 # Cada pregunta de código indica el archivo que se pide (`archivo`), los que se le dan
 # (`[pregunta.archivos]`), cómo se comprueba (`prueba` en Python, o `filas` en SQL), una
-# `referencia` que supera la comprobación y una `incorrecta` que no. Las de categoría
+# `referencia` que supera la comprobación y varias `incorrectas` que no. Las de categoría
 # "sin_respuesta" preguntan por cosas inventadas, que ningún manual explica.
 
 # --- Python -------------------------------------------------------------------
@@ -26,10 +26,17 @@ def minutos_a_texto(minutos):
         partes.append(f"{resto} min")
     return " ".join(partes)
 '''
-incorrecta = '''
+incorrectas = ['''
 def minutos_a_texto(minutos):
     return f"{minutos // 60} h {minutos % 60} min"
-'''
+''', '''
+def minutos_a_texto(minutos):
+    horas, resto = divmod(minutos, 60)
+    partes = [f"{horas} h"] if horas else []
+    if resto:
+        partes.append(f"{resto} min")
+    return " ".join(partes)
+''']
 
 [[pregunta]]
 id = "py-02"
@@ -51,13 +58,26 @@ def agrupar_por_inicial(nombres):
         grupos.setdefault(nombre[0].upper(), []).append(nombre)
     return grupos
 '''
-incorrecta = '''
+incorrectas = ['''
 def agrupar_por_inicial(nombres):
     grupos = {}
     for nombre in sorted(filter(None, nombres)):
         grupos.setdefault(nombre[0], []).append(nombre)
     return grupos
-'''
+''', '''
+def agrupar_por_inicial(nombres):
+    grupos = {}
+    for nombre in sorted(filter(None, nombres), key=None):
+        grupos.setdefault(nombre[0].upper(), []).append(nombre)
+    return grupos
+''', '''
+def agrupar_por_inicial(nombres):
+    grupos = {}
+    nombres.sort(key=str.lower)
+    for nombre in sorted(filter(None, nombres), key=str.lower):
+        grupos.setdefault(nombre[0].upper(), []).append(nombre)
+    return grupos
+''']
 
 [[pregunta]]
 id = "py-03"
@@ -84,10 +104,15 @@ def trocear(elementos, tamano):
         raise ValueError("tamano debe ser al menos 1")
     return [elementos[i:i + tamano] for i in range(0, len(elementos), tamano)]
 '''
-incorrecta = '''
+incorrectas = ['''
 def trocear(elementos, tamano):
     return [elementos[i:i + tamano] for i in range(0, len(elementos), tamano)]
-'''
+''', '''
+def trocear(elementos, tamano):
+    if tamano < 1:
+        raise ValueError("tamano debe ser al menos 1")
+    return [elementos[i:i + tamano] for i in range(0, len(elementos) - len(elementos) % tamano, tamano)]
+''']
 
 [[pregunta]]
 id = "py-04"
@@ -102,15 +127,24 @@ assert f(('09:00', '12:00'), ('10:00', '10:30')) is True
 assert f(('10:00', '10:30'), ('09:00', '12:00')) is True
 assert f(('09:00', '10:00'), ('10:00', '11:00')) is False
 assert f(('14:00', '15:00'), ('09:00', '10:00')) is False
+assert f(('10:00', '11:00'), ('09:00', '10:00')) is False
+assert f(('09:30', '11:00'), ('09:00', '10:00')) is True
+assert f(('09:00', '10:00'), ('09:00', '10:00')) is True
 '''
 referencia = '''
 def solapan(a, b):
     return a[0] < b[1] and b[0] < a[1]
 '''
-incorrecta = '''
+incorrectas = ['''
 def solapan(a, b):
     return a[0] <= b[1] and b[0] <= a[1]
-'''
+''', '''
+def solapan(a, b):
+    return b[0] < a[1]
+''', '''
+def solapan(a, b):
+    return a[0] < b[0] < a[1] or b[0] < a[0] < b[1]
+''']
 
 [[pregunta]]
 id = "py-05"
@@ -148,7 +182,7 @@ class ColaTurnos:
     def __len__(self):
         return len(self.preferentes) + len(self.resto)
 '''
-incorrecta = '''
+incorrectas = ['''
 class ColaTurnos:
     def __init__(self):
         self.personas = []
@@ -161,12 +195,29 @@ class ColaTurnos:
 
     def __len__(self):
         return len(self.personas)
-'''
+''', '''
+from collections import deque
+
+
+class ColaTurnos:
+    def __init__(self):
+        self.preferentes, self.resto = deque(), deque()
+
+    def llegar(self, nombre, preferente=False):
+        (self.preferentes if preferente else self.resto).append(nombre)
+
+    def atender(self):
+        cola = self.preferentes or self.resto
+        return cola.pop() if cola else None
+
+    def __len__(self):
+        return len(self.preferentes) + len(self.resto)
+''']
 
 [[pregunta]]
 id = "py-06"
 categoria = "python"
-enunciado = "Escribe en Python una función `leer_ajustes(texto)` que interprete líneas `clave=valor` y devuelva un diccionario. Ignora las líneas vacías y las que empiezan por '#'. Quita los espacios alrededor de la clave y del valor. El valor puede contener '='. Si una línea no tiene '=', lanza ValueError."
+enunciado = "Escribe en Python una función `leer_ajustes(texto)` que interprete líneas `clave=valor` y devuelva un diccionario. Ignora las líneas vacías y los comentarios: las líneas cuyo primer carácter que no sea un espacio es '#'. Quita los espacios alrededor de la clave y del valor. El valor puede contener '='. Si una clave se repite, vale la última. Si una línea no tiene '=', lanza ValueError."
 archivo = "solucion.py"
 define = "leer_ajustes"
 prueba = '''
@@ -193,10 +244,32 @@ def leer_ajustes(texto):
         ajustes[clave.strip()] = valor.strip()
     return ajustes
 '''
-incorrecta = '''
+incorrectas = ['''
 def leer_ajustes(texto):
     return dict(linea.split("=") for linea in texto.splitlines() if "=" in linea)
-'''
+''', '''
+def leer_ajustes(texto):
+    ajustes = {}
+    for linea in map(str.strip, texto.splitlines()):
+        if not linea or linea.startswith("#"):
+            continue
+        clave, separador, valor = linea.partition("=")
+        if not separador:
+            raise ValueError(f"Línea sin '=': {linea}")
+        ajustes.setdefault(clave.strip(), valor.strip())
+    return ajustes
+''', '''
+def leer_ajustes(texto):
+    ajustes = {}
+    for linea in map(str.strip, texto.splitlines()):
+        if not linea or linea.startswith("#"):
+            continue
+        clave, separador, valor = linea.partition("=")
+        if not separador:
+            continue
+        ajustes[clave.strip()] = valor.strip()
+    return ajustes
+''']
 
 [[pregunta]]
 id = "py-07"
@@ -232,6 +305,15 @@ except OSError as error:
 else:
     raise AssertionError('debía fallar')
 assert len(fallos) == 2
+
+correctas = []
+
+@reintentar(5)
+def estable():
+    correctas.append(1)
+    return 'ok'
+
+assert estable() == 'ok' and len(correctas) == 1
 '''
 referencia = '''
 from functools import wraps
@@ -250,7 +332,7 @@ def reintentar(veces):
         return envoltura
     return decorar
 '''
-incorrecta = '''
+incorrectas = ['''
 def reintentar(veces):
     def decorar(funcion):
         def envoltura(*args, **kwargs):
@@ -261,7 +343,26 @@ def reintentar(veces):
                     pass
         return envoltura
     return decorar
-'''
+''', '''
+from functools import wraps
+
+
+def reintentar(veces):
+    def decorar(funcion):
+        @wraps(funcion)
+        def envoltura(*args, **kwargs):
+            resultado = error = None
+            for _ in range(veces):
+                try:
+                    resultado, error = funcion(*args, **kwargs), None
+                except Exception as fallo:
+                    error = fallo
+            if error:
+                raise error
+            return resultado
+        return envoltura
+    return decorar
+''']
 
 [[pregunta]]
 id = "py-08"
@@ -271,9 +372,10 @@ archivo = "solucion.py"
 define = "top_words"
 prueba = '''
 from solucion import top_words as f
-text = 'Pear, apple! pear. Fig apple; PEAR kiwi'
+text = 'Pear, apple! pear. Kiwi apple; PEAR fig'
 assert f(text, 3) == [('pear', 3), ('apple', 2), ('fig', 1)]
 assert f(text, 0) == []
+assert f('b a', 2) == [('a', 1), ('b', 1)]
 assert f('', 5) == []
 '''
 referencia = '''
@@ -285,13 +387,29 @@ def top_words(text, n):
     counts = Counter(re.findall(r"\w+", text.lower()))
     return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]
 '''
-incorrecta = '''
+incorrectas = ['''
 from collections import Counter
 
 
 def top_words(text, n):
     return Counter(text.lower().split()).most_common(n)
-'''
+''', '''
+import re
+from collections import Counter
+
+
+def top_words(text, n):
+    counts = Counter(re.findall(r"\w+", text.lower()))
+    return counts.most_common(n)
+''', '''
+import re
+from collections import Counter
+
+
+def top_words(text, n):
+    counts = Counter(re.findall(r"\w+", text))
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:n]
+''']
 
 [[pregunta]]
 id = "py-09"
@@ -315,10 +433,19 @@ def aplanar(estructura):
             plana.append(elemento)
     return plana
 '''
-incorrecta = '''
+incorrectas = ['''
 def aplanar(estructura):
     return [x for parte in estructura for x in (parte if isinstance(parte, list) else [parte])]
-'''
+''', '''
+def aplanar(estructura):
+    plana = []
+    for elemento in estructura:
+        if isinstance(elemento, (list, tuple)):
+            plana.extend(aplanar(elemento))
+        else:
+            plana.append(elemento)
+    return plana
+''']
 
 # --- SQL ----------------------------------------------------------------------
 
@@ -329,7 +456,9 @@ enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuel
 archivo = "consulta.sql"
 filas = [["Mareas"], ["El faro"], ["Cartografía"]]
 referencia = "SELECT titulo FROM libros WHERE anio < 2000 ORDER BY anio;"
-incorrecta = "SELECT titulo FROM libros WHERE anio <= 2000 ORDER BY anio;"
+incorrectas = ["SELECT titulo FROM libros WHERE anio <= 2000 ORDER BY anio;", '''
+SELECT titulo FROM libros WHERE anio < 2000;
+''']
 [pregunta.archivos]
 "esquema.sql" = '''
 CREATE TABLE libros (id INTEGER PRIMARY KEY, titulo TEXT, anio INTEGER);
@@ -348,11 +477,14 @@ SELECT s.nombre, COUNT(p.id) AS total FROM socios s
 LEFT JOIN prestamos p ON p.socio_id = s.id
 GROUP BY s.id ORDER BY total DESC, s.nombre;
 '''
-incorrecta = '''
+incorrectas = ['''
 SELECT s.nombre, COUNT(*) AS total FROM socios s
 JOIN prestamos p ON p.socio_id = s.id
 GROUP BY s.id ORDER BY total DESC, s.nombre;
-'''
+''', '''
+SELECT s.nombre, COUNT(p.id) AS total FROM socios s
+LEFT JOIN prestamos p ON p.socio_id = s.id GROUP BY s.id ORDER BY total DESC;
+''']
 [pregunta.archivos]
 "esquema.sql" = '''
 CREATE TABLE socios (id INTEGER PRIMARY KEY, nombre TEXT);
@@ -366,20 +498,25 @@ id = "sql-03"
 categoria = "sql"
 enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva las categorías cuyo importe total de ventas supere 100, con ese total, de mayor a menor."
 archivo = "consulta.sql"
-filas = [["jardín", 180], ["cocina", 130]]
+filas = [["aseo", 500], ["jardín", 180], ["cocina", 130]]
 referencia = '''
 SELECT categoria, SUM(importe) AS total FROM ventas
 GROUP BY categoria HAVING total > 100 ORDER BY total DESC;
 '''
-incorrecta = '''
+incorrectas = ['''
 SELECT categoria, SUM(importe) AS total FROM ventas
 WHERE importe > 100 GROUP BY categoria ORDER BY total DESC;
-'''
+''', '''
+SELECT categoria, SUM(importe) FROM ventas GROUP BY categoria HAVING SUM(importe) > 100;
+''', '''
+SELECT categoria, SUM(importe) AS total FROM ventas
+GROUP BY categoria HAVING total >= 100 ORDER BY total DESC;
+''']
 [pregunta.archivos]
 "esquema.sql" = '''
 CREATE TABLE ventas (id INTEGER PRIMARY KEY, categoria TEXT, importe INTEGER);
 INSERT INTO ventas (categoria, importe) VALUES ('cocina', 70), ('cocina', 60),
-  ('jardín', 150), ('jardín', 30), ('baño', 100), ('salón', 20);
+  ('jardín', 150), ('jardín', 30), ('baño', 100), ('salón', 20), ('aseo', 500);
 '''
 
 [[pregunta]]
@@ -394,11 +531,15 @@ SELECT r.nombre FROM recetas r WHERE NOT EXISTS (
   WHERE u.receta_id = r.id AND i.animal = 1)
 ORDER BY r.nombre;
 '''
-incorrecta = '''
+incorrectas = ['''
 SELECT DISTINCT r.nombre FROM recetas r
 JOIN usos u ON u.receta_id = r.id JOIN ingredientes i ON i.id = u.ingrediente_id
 WHERE i.animal = 0 ORDER BY r.nombre;
-'''
+''', '''
+SELECT r.nombre FROM recetas r WHERE NOT EXISTS (
+  SELECT 1 FROM usos u JOIN ingredientes i ON i.id = u.ingrediente_id
+  WHERE u.receta_id = r.id AND i.animal = 1);
+''']
 [pregunta.archivos]
 "esquema.sql" = '''
 CREATE TABLE recetas (id INTEGER PRIMARY KEY, nombre TEXT);
@@ -412,20 +553,28 @@ INSERT INTO usos VALUES (1, 1), (1, 2), (2, 3), (3, 3), (3, 2);
 [[pregunta]]
 id = "sql-05"
 categoria = "sql"
-enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva para cada sensor su nombre y el valor de su lectura más reciente. Ordena por nombre."
+enunciado = "Con esta base de datos SQLite, escribe una sola consulta que devuelva para cada sensor su nombre y el valor de su lectura más reciente. Ordena por nombre de sensor de la Z a la A."
 archivo = "consulta.sql"
-filas = [["patio", 12], ["sala", 19]]
+filas = [["sala", 25], ["patio", 12], ["garaje", 8]]
 referencia = '''
 SELECT sensor, valor FROM (
   SELECT sensor, valor, ROW_NUMBER() OVER (PARTITION BY sensor ORDER BY momento DESC) AS n
-  FROM lecturas) WHERE n = 1 ORDER BY sensor;
+  FROM lecturas) WHERE n = 1 ORDER BY sensor DESC;
 '''
-incorrecta = "SELECT sensor, MAX(valor) FROM lecturas GROUP BY sensor ORDER BY sensor;"
+incorrectas = ["SELECT sensor, MAX(valor) FROM lecturas GROUP BY sensor ORDER BY sensor DESC;", '''
+SELECT sensor, MIN(valor) FROM lecturas GROUP BY sensor ORDER BY sensor DESC;
+''', '''
+SELECT sensor, valor FROM (
+  SELECT sensor, valor, ROW_NUMBER() OVER (PARTITION BY sensor ORDER BY momento DESC) AS n
+  FROM lecturas) WHERE n = 1;
+''']
 [pregunta.archivos]
 "esquema.sql" = '''
 CREATE TABLE lecturas (sensor TEXT, momento TEXT, valor INTEGER);
-INSERT INTO lecturas VALUES ('sala', '2025-03-01 08:00', 21), ('sala', '2025-03-02 08:00', 19),
-  ('patio', '2025-03-02 09:00', 12), ('patio', '2025-03-01 09:00', 15);
+INSERT INTO lecturas VALUES
+  ('patio', '2025-03-03 09:00', 12), ('patio', '2025-03-01 09:00', 15), ('patio', '2025-03-02 09:00', 18),
+  ('sala', '2025-03-01 08:00', 21), ('sala', '2025-03-03 08:00', 25), ('sala', '2025-03-02 08:00', 19),
+  ('garaje', '2025-03-01 07:00', 5), ('garaje', '2025-03-04 07:00', 8), ('garaje', '2025-03-02 07:00', 9);
 '''
 
 [[pregunta]]
@@ -440,34 +589,40 @@ JOIN departamentos d ON d.id = e.departamento_id
 WHERE e.sueldo > (SELECT AVG(sueldo) FROM empleados WHERE departamento_id = e.departamento_id)
 ORDER BY e.nombre;
 '''
-incorrecta = '''
+incorrectas = ['''
 SELECT e.nombre, d.nombre, e.sueldo FROM empleados e
 JOIN departamentos d ON d.id = e.departamento_id
 WHERE e.sueldo > (SELECT AVG(sueldo) FROM empleados) ORDER BY e.nombre;
-'''
+''', '''
+SELECT e.nombre, d.nombre, e.sueldo FROM empleados e
+JOIN departamentos d ON d.id = e.departamento_id
+WHERE e.sueldo > (SELECT AVG(sueldo) FROM empleados WHERE departamento_id = e.departamento_id);
+''']
 [pregunta.archivos]
 "esquema.sql" = '''
 CREATE TABLE departamentos (id INTEGER PRIMARY KEY, nombre TEXT);
 CREATE TABLE empleados (id INTEGER PRIMARY KEY, nombre TEXT, departamento_id INTEGER, sueldo INTEGER);
-INSERT INTO departamentos VALUES (1, 'Taller'), (2, 'Oficina');
-INSERT INTO empleados VALUES (1, 'Eva', 1, 2100), (2, 'Teo', 1, 1750),
-  (3, 'Rita', 2, 1900), (4, 'Saúl', 2, 1300), (5, 'Ariel', 2, 1600);
+INSERT INTO departamentos VALUES (1, 'Oficina'), (2, 'Taller');
+INSERT INTO empleados VALUES (1, 'Rita', 1, 1900), (2, 'Saúl', 1, 1300),
+  (3, 'Ariel', 1, 1600), (4, 'Eva', 2, 2100), (5, 'Teo', 2, 1750);
 '''
 
 [[pregunta]]
 id = "sql-07"
 categoria = "sql"
-enunciado = "Using this SQLite database, write a single query that returns each month (as 'YYYY-MM') and the number of distinct visitors in that month, ordered by month."
+enunciado = "Using this SQLite database, write a single query that returns each month (as 'YYYY-MM') and the number of distinct visitors in that month, ordered from the most recent month to the oldest."
 archivo = "consulta.sql"
-filas = [["2025-01", 2], ["2025-02", 1], ["2025-03", 2]]
+filas = [["2025-03", 2], ["2025-02", 1], ["2025-01", 2]]
 referencia = '''
 SELECT strftime('%Y-%m', day) AS month, COUNT(DISTINCT visitor) FROM visits
-GROUP BY month ORDER BY month;
+GROUP BY month ORDER BY month DESC;
 '''
-incorrecta = '''
+incorrectas = ['''
 SELECT strftime('%Y-%m', day) AS month, COUNT(visitor) FROM visits
-GROUP BY month ORDER BY month;
-'''
+GROUP BY month ORDER BY month DESC;
+''', '''
+SELECT strftime('%Y-%m', day) AS month, COUNT(DISTINCT visitor) FROM visits GROUP BY month;
+''']
 [pregunta.archivos]
 "esquema.sql" = '''
 CREATE TABLE visits (visitor TEXT, day TEXT);
@@ -480,13 +635,14 @@ INSERT INTO visits VALUES ('ana', '2025-01-05'), ('ana', '2025-01-19'), ('bo', '
 [[pregunta]]
 id = "pro-01"
 categoria = "proyecto"
-enunciado = "`total_con_iva` de carrito.py devuelve importes equivocados. Arréglalo sin cambiar tarifas.py y devuelve el contenido completo de carrito.py."
+enunciado = "`total_con_iva` de carrito.py devuelve importes equivocados. El total va redondeado a dos decimales. Arréglalo sin cambiar tarifas.py y devuelve el contenido completo de carrito.py."
 archivo = "carrito.py"
 define = "total_con_iva"
 prueba = '''
 from carrito import total_con_iva
 assert total_con_iva([('pan', 2, 1.0), ('libro', 1, 20.0)]) == 22.88
 assert total_con_iva([('vino', 1, 10.0)]) == 12.1
+assert total_con_iva([('vino', 1, 0.99)]) == 1.2
 assert total_con_iva([]) == 0
 '''
 referencia = '''
@@ -498,7 +654,7 @@ def total_con_iva(lineas):
                 for producto, unidades, precio in lineas)
     return round(total, 2)
 '''
-incorrecta = '''
+incorrectas = ['''
 from tarifas import tipo_iva
 
 
@@ -506,7 +662,15 @@ def total_con_iva(lineas):
     total = sum(unidades * precio * (1 + tipo_iva(producto))
                 for producto, unidades, precio in lineas)
     return round(total, 2)
-'''
+''', '''
+from tarifas import tipo_iva
+
+
+def total_con_iva(lineas):
+    total = sum(unidades * precio * (1 + tipo_iva(producto) / 100)
+                for producto, unidades, precio in lineas)
+    return total
+''']
 [pregunta.archivos]
 "tarifas.py" = '''
 """Tipos de IVA en tanto por ciento."""
@@ -541,7 +705,10 @@ assert inventario.valor_total() == 0
 inventario.reponer('tuerca', 100)
 inventario.reponer('llave', 3)
 inventario.reponer('tuerca', 50)
-assert inventario.valor_total() == 39.0
+assert abs(inventario.valor_total() - 39.0) < 1e-9
+import catalogo
+catalogo._ARTICULOS['llave'] = catalogo.Articulo('Llave fija', 10.0)
+assert abs(inventario.valor_total() - 45.0) < 1e-9
 '''
 referencia = '''
 from catalogo import buscar
@@ -556,7 +723,7 @@ def reponer(codigo, unidades):
 def valor_total():
     return sum(buscar(codigo).precio * unidades for codigo, unidades in existencias.items())
 '''
-incorrecta = '''
+incorrectas = ['''
 existencias = {}
 
 
@@ -566,7 +733,19 @@ def reponer(codigo, unidades):
 
 def valor_total():
     return sum(existencias.values())
-'''
+''', '''
+from catalogo import buscar
+
+existencias = {}
+
+
+def reponer(codigo, unidades):
+    existencias[codigo] = existencias.get(codigo, 0) + unidades
+
+
+def valor_total():
+    return sum({"tuerca": 0.1, "llave": 8.0}[codigo] * unidades for codigo, unidades in existencias.items())
+''']
 [pregunta.archivos]
 "catalogo.py" = '''
 from dataclasses import dataclass
@@ -610,10 +789,16 @@ referencia = '''
 def crear_tarea(titulo, etiquetas=None):
     return {"titulo": titulo.strip(), "etiquetas": list(etiquetas or [])}
 '''
-incorrecta = '''
+incorrectas = ['''
 def crear_tarea(titulo, etiquetas=[]):
     return {"titulo": titulo.strip(), "etiquetas": etiquetas}
-'''
+''', '''
+def crear_tarea(titulo, etiquetas=None):
+    return {"titulo": titulo.strip(), "etiquetas": etiquetas or _SIN_ETIQUETAS}
+
+
+_SIN_ETIQUETAS = []
+''']
 [pregunta.archivos]
 "tareas.py" = '''
 def crear_tarea(titulo, etiquetas=[]):
@@ -637,6 +822,9 @@ enunciado = "informe.py debe poder generar también CSV. Amplía `exportar` de i
 archivo = "informe.py"
 define = "exportar"
 prueba = '''
+import datos
+medidas = [('Lugo', 11), ('Cádiz', 19)]
+datos.filas = lambda: list(medidas)
 from informe import exportar
 assert exportar('texto') == 'Lugo: 11 grados\nCádiz: 19 grados'
 assert exportar() == exportar('texto')
@@ -647,6 +835,8 @@ except ValueError:
     pass
 else:
     raise AssertionError('debía lanzar ValueError')
+medidas.append(('Soria', 3))
+assert exportar('csv').endswith('\nCádiz,19\nSoria,3')
 '''
 referencia = '''
 from datos import filas
@@ -660,7 +850,7 @@ def exportar(formato="texto"):
         return "\n".join(["ciudad,grados", *lineas])
     raise ValueError(formato)
 '''
-incorrecta = '''
+incorrectas = ['''
 from datos import filas
 
 
@@ -668,7 +858,39 @@ def exportar(formato="texto"):
     if formato == "csv":
         return "\n".join(f"{ciudad},{grados}" for ciudad, grados in filas())
     return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
-'''
+''', '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "texto":
+        return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+    if formato == "csv":
+        lineas = [f"{ciudad},{grados}" for ciudad, grados in filas()]
+        return "\n".join(["ciudad,grados", *lineas]) + "\n"
+    raise ValueError(formato)
+''', '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "texto":
+        return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+    if formato == "csv":
+        lineas = [f"{ciudad},{grados}" for ciudad, grados in filas()]
+        return "\n".join(["ciudad,grados", *lineas])
+''', '''
+from datos import filas
+
+
+def exportar(formato="texto"):
+    if formato == "texto":
+        return "\n".join(f"{ciudad}: {grados} grados" for ciudad, grados in filas())
+    if formato == "csv":
+        lineas = ["Lugo,11", "Cádiz,19"]
+        return "\n".join(["ciudad,grados", *lineas])
+    raise ValueError(formato)
+''']
 [pregunta.archivos]
 "datos.py" = '''
 def filas():
@@ -703,7 +925,10 @@ reservar('azul', 10, 12)
 assert falla(SalaOcupada, 'azul', 11, 13)
 assert falla(SalaOcupada, 'azul', 9, 11)
 assert falla(SalaOcupada, 'azul', 10, 12)
+assert falla(SalaOcupada, 'azul', 9, 13)
+assert falla(SalaOcupada, 'azul', 10, 11)
 assert falla(ValueError, 'verde', 12, 12)
+assert falla(ValueError, 'verde', 13, 12)
 reservar('azul', 12, 13)
 reservar('azul', 9, 10)
 reservar('verde', 10, 12)
@@ -722,7 +947,7 @@ def reservar(sala, desde, hasta):
             raise SalaOcupada(sala)
     _reservas.append((sala, desde, hasta))
 '''
-incorrecta = '''
+incorrectas = ['''
 from errores import SalaOcupada
 
 _reservas = []
@@ -732,7 +957,46 @@ def reservar(sala, desde, hasta):
     if (sala, desde, hasta) in _reservas:
         raise SalaOcupada(sala)
     _reservas.append((sala, desde, hasta))
-'''
+''', '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if hasta <= desde:
+        raise ValueError("La hora final debe ser posterior a la inicial")
+    for otra, inicio, fin in _reservas:
+        if otra == sala and (inicio <= desde < fin or inicio < hasta <= fin):
+            raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+''', '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if hasta == desde:
+        raise ValueError("La hora final debe ser posterior a la inicial")
+    for otra, inicio, fin in _reservas:
+        if otra == sala and desde < fin and inicio < hasta:
+            raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+''', '''
+from errores import SalaOcupada
+
+_reservas = []
+
+
+def reservar(sala, desde, hasta):
+    if hasta <= desde:
+        raise ValueError("La hora final debe ser posterior a la inicial")
+    for otra, inicio, fin in _reservas:
+        if desde < fin and inicio < hasta:
+            raise SalaOcupada(sala)
+    _reservas.append((sala, desde, hasta))
+''']
 [pregunta.archivos]
 "errores.py" = '''
 class SalaOcupada(Exception):
@@ -792,7 +1056,7 @@ class Circulo(Figura):
     def area(self):
         return math.pi * self.radio ** 2
 '''
-incorrecta = '''
+incorrectas = ['''
 class Figura:
     def area(self):
         raise NotImplementedError
@@ -804,7 +1068,59 @@ class Circulo(Figura):
 
     def area(self):
         return 3.14 * self.radio ** 2
-'''
+''', '''
+import math
+
+
+class Figura:
+    def area(self):
+        raise NotImplementedError
+
+    def describir(self):
+        return f"{type(self).__name__} de área {self.area():.2f}"
+
+
+class Rectangulo(Figura):
+    def __init__(self, ancho, alto):
+        self.ancho, self.alto = ancho, alto
+
+    def area(self):
+        return self.ancho * self.alto
+
+
+class Circulo:
+    def __init__(self, radio):
+        self.radio = radio
+
+    def area(self):
+        return math.pi * self.radio ** 2
+''', '''
+import math
+
+
+class Figura:
+    def area(self):
+        raise NotImplementedError
+
+    def describir(self):
+        return f"{type(self).__name__} de área {self.area():.2f}"
+
+
+class Rectangulo(Figura):
+    def __init__(self, ancho, alto):
+        self.ancho, self.alto = ancho, alto
+
+    def area(self):
+        return self.ancho * self.alto
+
+
+class Circulo(Figura):
+    def __init__(self, radio):
+        self.radio = radio
+
+    def area(self):
+        return 3.14 * self.radio ** 2
+''']
 [pregunta.archivos]
 "figuras.py" = '''
 class Figura:
@@ -847,14 +1163,21 @@ def average_score(player):
     scores = [g["score"] for g in games_of(player) if g["status"] != "cancelled"]
     return sum(scores) / len(scores) if scores else 0.0
 '''
-incorrecta = '''
+incorrectas = ['''
 from store import games_of
 
 
 def average_score(player):
     games = games_of(player)
     return sum(g["score"] for g in games) / len(games) if games else 0.0
-'''
+''', '''
+from store import games_of
+
+
+def average_score(player):
+    scores = [g["score"] for g in games_of(player) if g["status"] != "cancelled"]
+    return sum(scores) / len(scores) if games_of(player) else 0.0
+''']
 [pregunta.archivos]
 "store.py" = '''
 GAMES = [
