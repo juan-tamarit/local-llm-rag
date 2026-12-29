@@ -121,6 +121,13 @@ def test_se_prueba_el_ultimo_bloque_que_responde(qid, answer, expected):
     assert (code and code.strip()) == expected
 
 
+def test_muchos_comentarios_sin_consulta_no_cuelgan_la_medicion():
+    comments = "/* a */ " * 24
+    start = time.perf_counter()
+    assert programming.extract_code(BY_ID["sql-01"], f"```sql\n{comments}\n```") == comments + "\n"
+    assert time.perf_counter() - start < 2
+
+
 @pytest.mark.parametrize("answer, expected", [
     ("Esa función no existe en itertools.", True),
     ("No tengo información sobre esa librería.", True),

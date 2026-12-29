@@ -22,8 +22,9 @@ CONDITIONS = {"sin": "Sin manuales", "con": "Con manuales"}
 UNANSWERABLE = "sin_respuesta"
 
 _FENCE = re.compile(r"^[ \t]*```([\w+-]*)[^\n]*\n(.*?)(?:^[ \t]*```|\Z)", re.MULTILINE | re.DOTALL)
-# Una consulta, quizá precedida de comentarios.
-_QUERY = re.compile(r"\A(?:\s|--[^\n]*\n|/\*.*?\*/)*(?:select|with)\b", re.IGNORECASE | re.DOTALL)
+# Una consulta, quizá precedida de comentarios. El grupo (?>…) no reintenta otros repartos:
+# sin él, un modelo que repite comentarios sin parar dejaría colgada la medición.
+_QUERY = re.compile(r"\A(?:\s|--[^\n]*\n|(?>/\*.*?\*/))*(?:select|with)\b", re.IGNORECASE | re.DOTALL)
 _CJK = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]")
 # El aviso que el prompt obliga a dar cuando no hay documentos no cuenta como reconocerlo.
 _NO_DOCUMENTS = re.compile(
