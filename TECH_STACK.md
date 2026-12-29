@@ -107,7 +107,7 @@ Estos resultados validan holgadamente los presupuestos operativos del proyecto (
 
 LangChain se contempló inicialmente para coordinar los componentes del sistema RAG. No se utiliza en las Fases 1-5: el flujo actual es lineal (`retrieve -> build_prompt -> generate -> validate`) y requiere control directo del presupuesto de tokens, medido con el tokenizador de Qwen y la plantilla de chat, por lo que se implementa en Python puro. Ese control también responde al principio de evitar abstracciones que oculten el funcionamiento interno del RAG.
 
-No se descarta para fases futuras. Se reconsiderará cuando existan flujos con estado, ramas o bucles, por ejemplo metodologías ágiles con user stories, programación orientada a modelos o comportamiento agéntico con herramientas. En ese caso se valorará LangGraph, y los pasos de `src/generation/` podrán envolverse como nodos sin reescribirse. Los clientes CLI y de VS Code no lo requieren: son clientes de la API (sección 8.3).
+No se descarta para fases futuras. Se reconsiderará cuando existan flujos con estado, ramas o bucles, por ejemplo metodologías ágiles con user stories, programación orientada a modelos o comportamiento agéntico con herramientas. En ese caso se valorará LangGraph, y los pasos de `src/generation/` podrán envolverse como nodos sin reescribirse. La orden de terminal (`preguntar`) y el cliente de VS Code no lo requieren.
 
 > **Estado:** la recuperación (Fase 4, `src/retrieval/`) y la generación (Fase 5, `src/generation/`) se han implementado en Python puro, sin LangChain.
 

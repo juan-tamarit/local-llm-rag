@@ -143,6 +143,27 @@ ella), el índice no se toca. Para borrar a propósito lo que tenía, añade `--
 Pruebas: `uv run python -m pytest -q`. La primera vez descargan el modelo de
 embeddings (unos 920 MB).
 
+## Preguntar desde la terminal
+
+Con los documentos ya indexados:
+
+``` bash
+uv run preguntar "¿Cómo se calcula el descuento?"
+uv run preguntar "Escribe una prueba del descuento" --modo programador
+uv run preguntar "¿Cómo se calcula el descuento?" --fragmentos
+```
+
+La respuesta se escribe según se genera y acaba con las fuentes citadas (archivo y
+líneas); si no cita ninguna, se avisa. `--modo` elige `consultor` (por defecto) o
+`programador`. Con `--fragmentos` solo se enseña lo que encuentra la búsqueda, sin
+usar el modelo: sirve para saber si un fallo es de la búsqueda o de la respuesta.
+
+Desde cualquier otra carpeta, indica dónde está el proyecto:
+`uv run --project C:/ruta/local-llm-rag preguntar "..."`.
+
+La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
+acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
+
 ## Estado del desarrollo
 
 El diseño inicial del stack, la arquitectura y el orden de
