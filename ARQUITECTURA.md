@@ -26,6 +26,7 @@ local-llm-rag/
 │   ├── dump_chunks.py           # Vuelca los chunks de un índice a jsonl (referencia para anclar el dataset de evaluación)
 │   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
 │   ├── run_eval.py              # Evaluación de recuperación (semántica, léxica, híbrida) -> JSON en tests/eval/results/
+│   ├── run_programming_eval.py  # Mide el modelo con preguntas de programación (ejecuta el código generado)
 │   ├── inspect_eval.py          # Detalle por consulta de un resultado de evaluación (pendiente de validar con datos reales)
 │   ├── smoke_llm.py             # Prueba de humo del generador y del prompt, con el motor configurado
 │   └── smoke_pipeline.py        # Prueba de humo de RAGGenerator con el índice real
@@ -35,6 +36,8 @@ local-llm-rag/
 │   ├── model_paths.py           # Configuración ([modelos]): leer, validar y guardar en config.local.toml; local_model_path(): carpeta en models/, descargando si falta
 │   ├── model_choice.py          # installed_models(), set_model() e is_same_model(): consultar y cambiar el modelo desde cualquier cliente
 │   ├── manuals.py               # CATALOG y download_manual(): manuales oficiales, uno por carpeta
+│   ├── cli.py                   # Orden `preguntar`: respuesta en streaming con fuentes, o solo los fragmentos (--fragmentos)
+│   ├── index_access.py          # open_index(): abre el índice o explica por qué no se puede (falta, vacío, en uso, dañado o de otro modelo)
 │   ├── sync.py                  # sync_library(): indexa solo lo nuevo o cambiado y borra lo que ya no está
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
 │   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
@@ -75,7 +78,10 @@ local-llm-rag/
 │   └── evaluation/              # Evaluación del pipeline RAG (Fase 6 en curso: generación y end-to-end, pendientes)
 │       ├── metrics.py           # Recall@K, Precision@K, MRR@K y nDCG@K (funciones puras)
 │       ├── dataset.py           # Carga, validación del dataset y resolución de anclas a chunk_id
-│       └── runner.py            # Ejecuta las consultas en los tres modos y calcula métricas por consulta y agregadas
+│       ├── runner.py            # Ejecuta las consultas en los tres modos y calcula métricas por consulta y agregadas
+│       ├── programming.py       # Medición con preguntas de programación: comprobaciones, retomar e informe
+│       ├── programming_questions.toml  # Las preguntas, con sus pruebas y soluciones de referencia
+│       └── sandbox.py           # Ejecuta el código generado en un proceso aparte y acotado
 ├── data/                        # Estado local (no versionar)
 │   ├── documents/               # Biblioteca de documentos fuente: una subcarpeta por fuente (p. ej. local-llm-rag/); manuales/ la llena scripts.manuals
 │   └── indexes/                 # Índices persistentes: qdrant_db/ (desarrollo) y eval_qdrant_db/ (evaluación)
@@ -94,6 +100,7 @@ local-llm-rag/
     ├── test_evaluation_metrics.py   # Métricas de recuperación
     ├── test_evaluation_dataset.py   # Validación del dataset y resolución de anclas
     ├── test_evaluation_runner.py    # Runner con un retriever simulado
+    ├── test_programming_eval.py     # Preguntas de programación, ejecución acotada, retomar e informe (generador simulado)
     └── eval/                    # Material de evaluación (se versiona; los índices no)
         ├── corpus/              # Corpus congelado (local-llm-rag/: los tres .md y src/retrieval/)
         ├── dataset_v1.json      # Dataset de evaluación (borrador pendiente de revisión)
@@ -150,6 +157,7 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 - `VectorStore` (`src/embeddings/vector_store.py`): recibe `Chunk` y sus vectores. `chunk_to_payload` convierte el `Chunk` en el payload de Qdrant (`content`, `chunk_id`, `document_id`, `source`, `content_type`, `language`, `start_line`, `end_line`, `section`, `parent`, `format` y `extra_info`). Devuelve resultados como diccionarios con `id`, `score` y `payload`, que consume la capa de recuperación. Se construye con `collection_name` y `persist_dir`, lo que permite mantener un índice de desarrollo y otro de evaluación (cada carpeta se bloquea por separado).
 - `sync_library` (`src/sync.py`): pone el índice al día con la carpeta de documentos y devuelve un `SyncReport` sin escribir en pantalla, para que lo usen el script y la API. Además del payload del chunk, cada punto guarda `content_hash` (huella del archivo), `index_version` (huella del modelo de embeddings y del código de `src/ingestion/`, `src/processing/` y `embedder.py`) y `document_chunks` (fragmentos del documento). Un documento se vuelve a procesar si alguna no coincide o faltan fragmentos; así se cubren los cambios, los cortes a medias y los índices anteriores, que no tienen marcas. `VectorStore.list_documents()` las lee agrupadas por documento. No se guarda ningún registro aparte del índice.
 - `download_manual` (`src/manuals.py`): descarga un manual de `CATALOG` en `data/documents/manuales/<nombre>/` y devuelve cuántas páginas tiene. Prepara la versión nueva en una carpeta oculta, que la ingesta ignora, y solo sustituye a la anterior si la descarga está entera y llega al mínimo del manual; si no, lanza `DownloadError`. Del archivo descargado solo se escriben las páginas de documentación y ninguna puede salir de su carpeta. La carpeta lleva una marca (`.manual-descargado`) con los archivos escritos: si falta, o hay algún archivo que no está en ella, no se sustituye.
+- `open_index` (`src/index_access.py`): devuelve el `VectorStore` abierto y con contenido, o lanza `IndexUnavailableError` con qué ocurre y qué hacer, sin escribir en pantalla. No crea el índice que falta. La orden `preguntar` (`src/cli.py`) es la que imprime.
 - `RetrievalResult` (`src/retrieval/base.py`): resultado de la recuperación, con `chunk_id`, `score`, `payload` (el del `Chunk` indexado) y la trazabilidad por buscador (`semantic_rank`, `lexical_rank`, `semantic_score`, `lexical_score`). `BM25Index.search` devuelve diccionarios con el mismo formato que `VectorStore.search` (`id`, `score`, `payload`), y `HybridRetriever` ofrece `search_semantic`, `search_lexical` y `search_hybrid`, que devuelven `list[RetrievalResult]`. Un futuro reranker se aplicaría sobre la salida de `search_hybrid`.
 
 - `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`, `max_history_tokens=500`, `max_new_tokens=512`). `contexto` y `respuesta` de la configuración cambian el primero y el último. Con Transformers se miden con el tokenizador del modelo (exactos); con Ollama, por estimación.
@@ -161,6 +169,7 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 
 - Dataset de evaluación (`tests/eval/dataset_v1.json`, `src/evaluation/dataset.py`): cada pregunta tiene `id`, `query`, `lang`, `category`, `answerable` (`yes` / `partial` / `no`), `expected_answer` y `relevant`, una lista de anclas `[source, start_line, end_line, chunk_prefix, grade]` con grados 0-3. Las anclas se resuelven a `chunk_id` contra `chunks_dump.jsonl`; si el prefijo no coincide (cambio de corpus o de chunking) se detecta como deriva. Un chunk que acaba en la misma línea, empieza antes (porque ahora incluye su decorador) y conserva el prefijo sigue resolviendo el ancla. `resolve_relevance` devuelve `{query_id: {chunk_id: grado}}`, el formato que consume `metrics.py`.
 - Métricas (`src/evaluation/metrics.py`): reciben la lista ordenada de `chunk_id` y el diccionario de grados. Devuelven `None` cuando la consulta no tiene fragmentos relevantes, y `aggregate` ignora esos casos e informa de cuántas consultas cuentan (`n`).
+- Preguntas de programación (`src/evaluation/programming.py`, `programming_questions.toml`): responden con `RAGGenerator.answer()` en modo `PROGRAMMER`, sin documentos y con el índice que se indique, y comprueban cada respuesta ejecutándola con `sandbox.py`. `llm.truncated` (en los dos motores) dice si la respuesta llegó al límite de tokens. El sandbox acota tiempo, memoria, salida, procesos hijos y variables de entorno, pero no el acceso a archivos ni a la red.
 - Runner (`src/evaluation/runner.py`): recibe cualquier objeto con `search_semantic`, `search_lexical` y `search_hybrid` y devuelve un resultado serializable a JSON: métricas por consulta, resumen global, por categoría y por idioma. No conoce Qdrant ni los modelos.
 
 Los módulos posteriores (recuperación, generación) consumen únicamente `Chunk` o los payloads derivados de él, sin conocer el formato de origen. La generación recibe los `RetrievalResult` y trabaja con su `payload`.

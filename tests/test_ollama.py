@@ -55,6 +55,14 @@ def test_responde_de_una_vez_y_en_streaming_sin_el_razonamiento(server):
     assert llm.generate(MESSAGES) == "Hola mundo"
 
 
+def test_anota_si_la_respuesta_llego_al_limite(server):
+    llm = OllamaLLM("modelo:1b", url=server.url)
+    for reason, truncated in (("length", True), ("stop", False)):
+        server.lines = [{**piece("Ho", done=True), "done_reason": reason}]
+        llm.generate(MESSAGES)
+        assert llm.truncated is truncated
+
+
 def test_envia_el_modelo_y_los_limites(server):
     OllamaLLM("modelo:1b", num_ctx=2048, url=server.url).generate(
         MESSAGES, max_new_tokens=64, temperature=0.2)

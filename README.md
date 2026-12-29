@@ -168,6 +168,54 @@ ella), el índice no se toca. Para borrar a propósito lo que tenía, añade `--
 Pruebas: `uv run python -m pytest -q`. La primera vez descargan el modelo de
 embeddings (unos 920 MB).
 
+## Preguntar desde la terminal
+
+Con los documentos ya indexados:
+
+``` bash
+uv run preguntar "¿Cómo se calcula el descuento?"
+uv run preguntar "Escribe una prueba del descuento" --modo programador
+uv run preguntar "¿Cómo se calcula el descuento?" --fragmentos
+```
+
+La respuesta se escribe según se genera y acaba con las fuentes citadas (archivo y
+líneas); si no cita ninguna, se avisa. `--modo` elige `consultor` (por defecto) o
+`programador`. Con `--fragmentos` solo se enseña lo que encuentra la búsqueda, sin
+usar el modelo: sirve para saber si un fallo es de la búsqueda o de la respuesta.
+
+Desde cualquier otra carpeta, indica dónde está el proyecto:
+`uv run --project C:/ruta/local-llm-rag preguntar "..."`.
+
+La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
+acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
+
+## Medir un modelo
+
+Para saber si el modelo configurado es suficiente para trabajar, se le hacen 27
+preguntas propias (Python, SQL, arreglar o ampliar código de varios archivos y
+cuatro sobre cosas inventadas) con y sin manuales:
+
+``` bash
+uv run python -m scripts.run_programming_eval --index-dir data/indexes/qdrant_db
+```
+
+`--index-dir` es el índice con los manuales; sin él solo se mide «sin manuales»
+y el informe lo dice. Puede tardar horas en un ordenador sin gráfica. Si la
+interrumpes, la misma orden continúa donde se quedó; lo que dependa de un prompt,
+unos manuales o unas preguntas que hayan cambiado se avisa y se repite; lo demás
+se vuelve a corregir sin preguntar otra vez al modelo. Con
+`--ids py-01 sql-01` se prueban unas pocas. El informe (`.md`) y cada respuesta
+(`.json`) quedan en `tests/eval/results/`; las mediciones con `--ids` o sin
+manuales tienen su propio informe y no pisan el completo.
+
+> **Aviso: se ejecuta en tu ordenador el código que genera el modelo.** Cada
+> respuesta se prueba en un proceso aparte, en una carpeta temporal, con límite
+> de tiempo (10 s, que mata también a los procesos que lance; en Linux y macOS, no
+> a los que abran su propia sesión), memoria limitada (en Windows) y sin tus
+> variables de entorno. **No es un entorno aislado:** ese
+> código tiene tus permisos, así que puede leer, cambiar o borrar tus archivos y
+> usar la red. Si no te fías del modelo, mide en una máquina virtual.
+
 ## Estado del desarrollo
 
 El diseño inicial del stack, la arquitectura y el orden de

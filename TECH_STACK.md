@@ -107,7 +107,7 @@ Estos resultados validan holgadamente los presupuestos operativos del proyecto (
 
 LangChain se contempló inicialmente para coordinar los componentes del sistema RAG. No se utiliza en las Fases 1-5: el flujo actual es lineal (`retrieve -> build_prompt -> generate -> validate`) y requiere control directo del presupuesto de tokens, medido con el tokenizador de Qwen y la plantilla de chat, por lo que se implementa en Python puro. Ese control también responde al principio de evitar abstracciones que oculten el funcionamiento interno del RAG.
 
-No se descarta para fases futuras. Se reconsiderará cuando existan flujos con estado, ramas o bucles, por ejemplo metodologías ágiles con user stories, programación orientada a modelos o comportamiento agéntico con herramientas. En ese caso se valorará LangGraph, y los pasos de `src/generation/` podrán envolverse como nodos sin reescribirse. Los clientes CLI y de VS Code no lo requieren: son clientes de la API (sección 8.3).
+No se descarta para fases futuras. Se reconsiderará cuando existan flujos con estado, ramas o bucles, por ejemplo metodologías ágiles con user stories, programación orientada a modelos o comportamiento agéntico con herramientas. En ese caso se valorará LangGraph, y los pasos de `src/generation/` podrán envolverse como nodos sin reescribirse. La orden de terminal (`preguntar`) y el cliente de VS Code no lo requieren.
 
 > **Estado:** la recuperación (Fase 4, `src/retrieval/`) y la generación (Fase 5, `src/generation/`) se han implementado en Python puro, sin LangChain.
 
@@ -783,6 +783,8 @@ Se prestará especial atención al comportamiento del modelo ante tres situacion
 - **Información no disponible:** debe reconocer la insuficiencia de información documental y diferenciar los posibles complementos basados en conocimientos generales.
 - **Información parcialmente disponible:** debe responder únicamente a las cuestiones que pueda justificar e identificar las limitaciones del contexto.
 
+> **Estado (preguntas de programación, #13):** `scripts/run_programming_eval.py` mide con y sin manuales ejecutando el código generado (aciertos, tiempos, respuestas cortadas, citas, idioma y abstención estimada). Falta la medición completa.
+>
 > **Estado (Fase 6, pendiente):** primero comprobaciones automáticas, sin LLM-juez: tasa de respuestas con cita válida, referencias inválidas, abstención (alta en `no`, baja en `yes`), idioma, copia del contexto y caracteres CJK, separando el fallo de recuperación del de generación. Faithfulness y Citation Accuracy semántica se revisarán a mano sobre una muestra. Una prueba de humo tras la Fase 6.0 (4 consultas, índice de desarrollo desactualizado) reprodujo las limitaciones de la Fase 5; el detalle está en `PLAN_IMPLEMENTACION.md`.
 
 ### 11.5. Evaluación End-to-End
