@@ -9,7 +9,9 @@ _EN = {"the", "what", "how", "is", "are", "of", "to", "and", "in", "for", "a", "
        "does", "do", "can", "why", "where", "which", "this", "that", "it"}
 
 # Palabras que no dicen de qué trata una pregunta.
-STOPWORDS = frozenset(_ES | _EN | {"mi", "este", "esta", "hace", "my"})
+STOPWORDS = frozenset(_ES | _EN | {
+    "mi", "este", "esta", "hace", "my", "cuando", "cuanto", "cuanta", "cuantos", "cuantas",
+    "sobre", "su", "sus", "no", "archivo", "fichero", "file"})
 
 
 def detect_language(text: str, default: str = "Spanish") -> str:

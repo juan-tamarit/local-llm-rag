@@ -66,7 +66,7 @@ def _run(question: str, args: argparse.Namespace) -> None:
         retriever = project or manuals
         if args.fragmentos:
             results = retriever.search_hybrid(question, limit=GenerationConfig.max_rag_chunks)
-            _warn_if_project_missed(project)
+            _print_notices(project)
             _print_fragments(results, with_origin=bool(project))
         else:
             _print_answer(retriever, question, MODES[args.modo], project)
@@ -85,11 +85,16 @@ def _manuals_retriever(store: VectorStore) -> HybridRetriever:
     return HybridRetriever(Embedder(), store)
 
 
-def _warn_if_project_missed(project: ProjectRetriever | None) -> None:
-    if project and not project.found_in_project:
-        print("Aviso: no he encontrado en el proyecto nada relacionado con la pregunta. Usa "
-              "palabras que aparezcan en el código o indica el archivo con --archivo.",
-              file=sys.stderr)
+def _print_notices(project: ProjectRetriever | None) -> None:
+    for notice in project.notices if project else []:
+        print(f"Aviso: {notice}", file=sys.stderr)
+
+
+def _warn_if_file_left_out(project: ProjectRetriever | None, result: GenerationResult) -> None:
+    if project and project.requested and not any(
+            c.origin == "project" and c.source == project.requested for c in result.context_chunks):
+        print(f"Aviso: {project.requested} no ha cabido en lo que lee el modelo y la respuesta "
+              "no lo tiene en cuenta. Sube `contexto` en la configuración.", file=sys.stderr)
 
 
 def _print_answer(retriever: HybridRetriever | ProjectRetriever, question: str, mode: Mode,
@@ -105,11 +110,12 @@ def _print_answer(retriever: HybridRetriever | ProjectRetriever, question: str, 
         for kind, value in generator.answer_stream(question, mode):
             if kind == "token":
                 if not answering:  # la búsqueda ya está hecha: se avisa antes de la respuesta
-                    _warn_if_project_missed(project)
+                    _print_notices(project)
                 print(value, end="", flush=True)
                 answering = True
             else:
                 _print_sources(value, with_origin=bool(project))
+                _warn_if_file_left_out(project, value)
     except BaseException:
         if answering:
             print(flush=True)  # el aviso del error no debe quedar pegado a la respuesta

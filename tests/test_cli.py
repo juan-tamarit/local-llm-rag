@@ -383,3 +383,21 @@ def test_secret_file_is_refused_before_anything_is_loaded(tmp_path, project):
                        "--archivo", ".env")
 
     assert "secretos" in message
+
+
+def test_damaged_manuals_are_not_skipped_when_asking_about_a_project(index, project):
+    (index / "meta.json").write_text("{}", encoding="utf-8")
+
+    assert "dañado" in error_of(index, "fusionar", "--proyecto", str(project))
+
+
+def test_asked_file_that_does_not_reach_the_model_is_warned(index, project, monkeypatch, capsys):
+    from src.generation import engine
+
+    tiny = GenerationConfig(max_rag_tokens=3)  # ni la cabecera del fragmento cabe
+    monkeypatch.setattr(engine, "load_generator",
+                        lambda: (FakeLLM(["Vale."]), WordCounter(), tiny))
+
+    ask(index, "fusionar", "--proyecto", str(project), "--archivo", "fusion.py")
+
+    assert "fusion.py no ha cabido" in capsys.readouterr().err

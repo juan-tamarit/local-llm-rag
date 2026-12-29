@@ -24,16 +24,26 @@ ENVIRONMENT_MARKS = ("pyvenv.cfg", "conda-meta")
 # Lo que se busca sin que se pida. Con --archivo vale cualquier archivo de texto.
 SEARCHED_EXTENSIONS = {".py", ".md", ".toml"}
 MAX_FILE_BYTES = 300_000
-MAX_CHUNK_CHARS = 2000  # un fragmento mayor no dejaría sitio a los demás en el presupuesto
+# Un fragmento mayor no dejaría sitio a los demás en el presupuesto. En bytes, porque fuera del
+# alfabeto latino cada carácter cuesta varios tokens.
+MAX_CHUNK_BYTES = 2000
 
-# Nunca se leen, aunque se pidan expresamente o estén versionados.
-SECRET_DIRS = {".git", ".ssh", ".aws", ".gnupg"}
+# Nunca se leen, aunque se pidan expresamente o estén versionados. Se reconocen por el nombre.
+SECRET_DIRS = {".git", ".ssh", ".aws", ".gnupg", ".kube", "secrets", ".secrets"}
 SECRET_NAMES = (
     ".env", ".env.*", "*.env", ".envrc", "*.pem", "*.key", "*.pfx", "*.p12", "*.ppk", "*.jks",
     "*.keystore", "*.kdbx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*", ".netrc", "_netrc",
-    ".pypirc", ".npmrc", ".git-credentials", ".pgpass", "secret.*", "secrets.*", "credentials",
-    "credentials.*", "*service-account*.json", "*service_account*.json",
+    ".pypirc", ".npmrc", ".git-credentials", ".pgpass", ".env-*", ".env_*", ".htpasswd",
+    "*.tfvars", "*.tfvars.json", "*.tfstate", "*.tfstate.*", "*service-account*.json",
+    "*service_account*.json",
 )
+# `secrets.py` o `credentials.toml` se excluyen siempre. Con esas palabras junto a otras
+# (`credentials_form.py`, `secrets_prod.toml`) se lee el código, pero ningún otro archivo.
+SECRET_WORDS = {"secret", "secrets", "credential", "credentials"}
+CODE_EXTENSIONS_WITH_ANY_NAME = {".py", ".pyi", ".js", ".jsx", ".ts", ".tsx"}
+# Sin transportes ni descargas: un `.git` preparado no puede hacer que listar ejecute órdenes.
+GIT_SAFETY = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
+GIT_REDIRECTIONS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")
 
 
@@ -55,21 +65,30 @@ class ProjectRetriever:
             path = inside if inside.exists() else Path(file).absolute()
             _read_text(self.root, path)  # si no se puede leer, se avisa antes de cargar nada
             self.file = path.resolve()
-        self.found_in_project = False
+        self.requested: str | None = None  # el archivo pedido, si tiene algo que enseñar
+        self.notices: list[str] = []  # lo que conviene contar de la última búsqueda
 
     def search_hybrid(self, question: str, limit: int = 20, filters: dict | None = None
                       ) -> list[RetrievalResult]:
         """Alterna proyecto y manuales, para que ninguno acapare el presupuesto."""
-        project = self._search_project(question)
-        self.found_in_project = bool(project)
+        self.notices = []
+        project = self._search_project(question, limit)
+        if not project:
+            self.notices.append(
+                "No he encontrado en el proyecto nada relacionado con la pregunta. Usa palabras "
+                "que aparezcan en el código o indica el archivo con --archivo.")
         manuals = (self.manuals.search_hybrid(question, limit=limit, filters=filters)
                    if self.manuals else [])
         merged = [r for pair in zip_longest(project, manuals) for r in pair if r]
         return merged[:limit]
 
-    def _search_project(self, question: str) -> list[RetrievalResult]:
+    def _search_project(self, question: str, limit: int) -> list[RetrievalResult]:
         """Fragmentos del archivo pedido y los que comparten palabras con la pregunta."""
         chunks = self._read_chunks()
+        asked = self.file.relative_to(self.root).as_posix() if self.file else None
+        self.requested = asked if any(c["source"] == asked for c in chunks) else None
+        if asked and not self.requested:
+            self.notices.append(f"{asked} no tiene texto que enseñar.")
         if not chunks:
             return []
         # ponytail: búsqueda por palabras, sin sinónimos ni plurales ni traducción. Calcular
@@ -77,7 +96,6 @@ class ProjectRetriever:
         texts = [tokenize(f"{c['source']}\n{c['section'] or ''}\n{c['content']}") for c in chunks]
         words = set(tokenize(question)) - STOPWORDS
         scores = BM25Plus(texts).get_scores(list(words))
-        asked = self.file.relative_to(self.root).as_posix() if self.file else None
         ranked = sorted(
             (chunk["source"] != asked, -score, chunk["source"], chunk["start_line"], i)
             for i, (chunk, text, score) in enumerate(zip(chunks, texts, scores))
@@ -85,15 +103,20 @@ class ProjectRetriever:
         )
         results: list[RetrievalResult] = []
         for _, negative_score, *_, i in ranked:
+            if len(results) == limit:
+                break
             chunk = chunks[i]
-            # Una clase y sus métodos comparten líneas: solo entra lo primero.
-            if not any(_overlap(chunk, r.payload) for r in results):
-                results.append(RetrievalResult(chunk["chunk_id"], -negative_score, chunk))
+            if any(_repeats(chunk, r.payload) for r in results):
+                continue
+            if chunk["source"] == asked:
+                chunk = {**chunk, "requested": True}  # entra en el contexto aunque haya que cortarlo
+            results.append(RetrievalResult(chunk["chunk_id"], -negative_score, chunk))
         return results
 
     def _read_chunks(self) -> list[dict]:
         code, prose = CodeSplitter(), RecursiveTextSplitter()
-        paths = {p for p in _project_files(self.root) if p.suffix.lower() in SEARCHED_EXTENSIONS}
+        paths = {p for p in _project_files(self.root, self.notices)
+                 if p.suffix.lower() in SEARCHED_EXTENSIONS}
         if self.file:
             paths.add(self.file)
         chunks: dict[str, dict] = {}
@@ -118,29 +141,84 @@ class ProjectRetriever:
         return list(chunks.values())
 
 
-def _project_files(root: Path) -> list[Path]:
+def _project_files(root: Path, notices: list[str]) -> list[Path]:
     """En git, los archivos versionados y los nuevos no ignorados; fuera, todo menos dependencias."""
-    command = ["git", "-c", "core.fsmonitor=false", "-C", str(root), "ls-files", "-z",
-               "--cached", "--others", "--exclude-standard"]
+    git = _git_program(root)
     try:
-        listing = subprocess.run(command, capture_output=True)
-        failure = listing.stderr.decode(errors="replace").strip() if listing.returncode else None
-    except FileNotFoundError:
-        failure = "git no está instalado."
-    if failure is None:
-        return [root / os.fsdecode(name) for name in listing.stdout.split(b"\0") if name]
-    # Recorrer un repositorio a mano leería lo que git ignora.
-    if any((folder / ".git").exists() for folder in (root, *root.parents)):
-        raise RuntimeError(f"No se puede saber qué archivos ignora git en {root}. {failure}")
+        files = _git_files(git, root, notices)
+    except RuntimeError as exc:
+        # Recorrer un repositorio a mano leería lo que git ignora.
+        if any((folder / ".git").exists() for folder in (root, *root.parents)):
+            raise RuntimeError(f"No se puede saber qué archivos ignora git en {root}. {exc}") from exc
+        return _walk(git, root, notices)
+    if not files and any(root.iterdir()):
+        notices.append(f"Git no lista ningún archivo en {root}: puede que un repositorio superior "
+                       "ignore esa carpeta.")
+    return files
 
+
+def _git_program(root: Path) -> str | None:
+    """git según el PATH. Por su nombre, Windows ejecutaría antes el que traiga el proyecto."""
+    name = "git.exe" if os.name == "nt" else "git"
+    current = Path.cwd().resolve()
+    for entry in os.get_exec_path():
+        folder = Path(entry.strip('"'))
+        if not folder.is_absolute():
+            continue
+        program = folder / name
+        if program.is_file() and os.access(program, os.X_OK):
+            real = program.resolve()
+            if real.parent != current and not real.is_relative_to(root):
+                return str(program)
+    return None
+
+
+def _git_files(git: str | None, folder: Path, notices: list[str]) -> list[Path]:
+    if not git:
+        raise RuntimeError("No encuentro git en el PATH.")
+    command = [git, "--no-pager", "-c", "core.fsmonitor=false", "-c", f"core.hooksPath={os.devnull}",
+               "-C", str(folder), "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+    env = {k: v for k, v in os.environ.items() if k not in GIT_REDIRECTIONS}
+    listing = subprocess.run(command, capture_output=True, env={**env, **GIT_SAFETY})
+    if listing.returncode:
+        raise RuntimeError(listing.stderr.decode(errors="replace").strip())
+    files = []
+    for name in filter(None, listing.stdout.split(b"\0")):
+        try:
+            path = folder / os.fsdecode(name)
+        except UnicodeDecodeError:
+            notices.append(f"No leo {name.decode(errors='replace')}: su nombre no es UTF-8.")
+            continue
+        # Una carpeta en la lista es un submódulo u otro repositorio.
+        files += _repository_files(git, path, notices) if path.is_dir() else [path]
+    return files
+
+
+def _repository_files(git: str | None, folder: Path, notices: list[str]) -> list[Path]:
+    """Los archivos de un repositorio que está dentro del proyecto, según su propio git."""
+    if _is_link(str(folder)) or not (folder / ".git").exists():
+        return []
+    try:
+        return _git_files(git, folder, notices)
+    except RuntimeError as exc:
+        notices.append(f"No leo {folder}: no se puede saber qué ignora git. {exc}")
+        return []
+
+
+def _walk(git: str | None, root: Path, notices: list[str]) -> list[Path]:
     files = []
     for folder, dirs, names in os.walk(root):
-        dirs[:] = [
-            d for d in dirs
-            if not d.startswith(".") and d not in IGNORED_DIRS
-            and not any(os.path.exists(os.path.join(folder, d, mark)) for mark in ENVIRONMENT_MARKS)
-            and not _is_link(os.path.join(folder, d))
-        ]
+        plain = []
+        for d in dirs:
+            path = os.path.join(folder, d)
+            if (d.startswith(".") or d in IGNORED_DIRS or _is_link(path)
+                    or any(os.path.exists(os.path.join(path, mark)) for mark in ENVIRONMENT_MARKS)):
+                continue
+            if os.path.exists(os.path.join(path, ".git")):
+                files += _repository_files(git, Path(path), notices)
+            else:
+                plain.append(d)
+        dirs[:] = plain
         files += [Path(folder, name) for name in names]
     return files
 
@@ -156,11 +234,11 @@ def _read_text(root: Path, path: Path) -> str:
         resolved = path.resolve(strict=True)
         if not resolved.is_relative_to(root):
             raise UnreadableFile(f"{path} está fuera de la carpeta del proyecto {root}.")
+        if not resolved.is_file():
+            raise UnreadableFile(f"{path} no es un archivo.")
         # El nombre pedido y aquel al que lleve un enlace.
         if _is_secret(Path(path.name)) or _is_secret(resolved.relative_to(root)):
             raise UnreadableFile(f"{path} puede contener secretos y no se lee nunca.")
-        if not resolved.is_file():
-            raise UnreadableFile(f"{path} no es un archivo.")
         with resolved.open("rb") as stream:
             data = stream.read(MAX_FILE_BYTES + 1)
     except OSError as exc:
@@ -177,19 +255,29 @@ def _read_text(root: Path, path: Path) -> str:
 
 def _is_secret(relative: Path) -> bool:
     *folders, name = [part.lower() for part in relative.parts]
-    return (not SECRET_DIRS.isdisjoint(folders) or name in SECRET_DIRS
-            or any(fnmatch(name, pattern) for pattern in SECRET_NAMES))
+    if not SECRET_DIRS.isdisjoint(folders) or name in SECRET_DIRS:
+        return True
+    if any(fnmatch(name, pattern) for pattern in SECRET_NAMES):
+        return True
+    if folders[-1:] == [".docker"] and name == "config.json":
+        return True
+    stem, extension = os.path.splitext(name)
+    if stem.lstrip(".") in SECRET_WORDS:
+        return True
+    return extension not in CODE_EXTENSIONS_WITH_ANY_NAME and (
+        not SECRET_WORDS.isdisjoint(re.split(r"[^a-z]+", name)) or "credentials" in folders)
 
 
 def _fit(payload: dict) -> list[dict]:
     """El fragmento, partido por líneas si es demasiado grande."""
-    if len(payload["content"]) <= MAX_CHUNK_CHARS:
+    if len(payload["content"].encode()) <= MAX_CHUNK_BYTES:
         return [payload]
     pieces: list[tuple[int, int, str]] = []  # (primera línea, última, texto)
     for number, line in enumerate(payload["content"].splitlines(), start=payload["start_line"]):
-        for start in range(0, len(line) or 1, MAX_CHUNK_CHARS):
-            part = line[start:start + MAX_CHUNK_CHARS]
-            if pieces and len(pieces[-1][2]) + len(part) < MAX_CHUNK_CHARS:
+        step = MAX_CHUNK_BYTES * len(line) // max(len(line.encode()), 1) or 1
+        for start in range(0, len(line) or 1, step):
+            part = line[start:start + step]
+            if pieces and len(f"{pieces[-1][2]}\n{part}".encode()) <= MAX_CHUNK_BYTES:
                 first, _, text = pieces[-1]
                 pieces[-1] = (first, number, f"{text}\n{part}")
             else:
@@ -199,6 +287,8 @@ def _fit(payload: dict) -> list[dict]:
             for i, (first, last, text) in enumerate(pieces)]
 
 
-def _overlap(one: dict, other: dict) -> bool:
+def _repeats(one: dict, other: dict) -> bool:
+    """Si uno trae el texto del otro, como una clase el de sus métodos."""
     return (one["source"] == other["source"]
-            and one["start_line"] <= other["end_line"] and other["start_line"] <= one["end_line"])
+            and one["start_line"] <= other["end_line"] and other["start_line"] <= one["end_line"]
+            and (one["content"] in other["content"] or other["content"] in one["content"]))
