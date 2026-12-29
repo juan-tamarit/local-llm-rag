@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from src import model_paths
-from src.generation import engine
-from src.generation.ollama import EstimatedTokenCounter, OllamaLLM
+from src.generation import engine, llm as transformers_llm, token_counter
+from src.generation.ollama import EstimatedTokenCounter, OllamaLLM, pull_model
 from src.generation.pipeline import RAGGenerator
 from src.retrieval.base import RetrievalResult
 
@@ -90,6 +90,41 @@ def test_un_rechazo_de_ollama_se_explica(server, status, error, message):
         OllamaLLM("modelo:1b", url=server.url).generate(MESSAGES)
 
 
+def test_un_prompt_que_no_cabe_no_culpa_solo_a_la_pregunta(server):
+    server.status, server.lines = 400, [{"error": "exceeds the available context size"}]
+    with pytest.raises(RuntimeError, match="documentos y el historial"):
+        OllamaLLM("modelo:1b", url=server.url).generate(MESSAGES)
+
+
+def test_un_nombre_de_hugging_face_con_ollama_pide_cambiar_los_dos(server):
+    server.status, server.lines = 404, [{"error": "model 'org/modelo' not found"}]
+    with pytest.raises(RuntimeError, match="cambiar los dos ajustes"):
+        OllamaLLM("org/modelo", url=server.url).generate(MESSAGES)
+    server.status, server.lines = 200, [{"error": "file does not exist"}]
+    with pytest.raises(RuntimeError, match="cambiar los dos ajustes"):
+        pull_model("org/modelo", lambda *progress: None, url=server.url)
+
+
+def test_la_descarga_en_ollama_informa_del_progreso(server):
+    server.lines = [{"status": "pulling manifest"},
+                    {"status": "pulling abc", "completed": 5, "total": 10},
+                    {"status": "success"}]
+    progress = []
+    pull_model("modelo:1b", lambda *step: progress.append(step), url=server.url)
+    assert server.requests == [("/api/pull", {"model": "modelo:1b", "stream": True})]
+    assert progress == [("pulling manifest", None, None), ("pulling abc", 5, 10)]
+
+
+@pytest.mark.parametrize("lines, message", [
+    ([{"status": "pulling abc"}, {"error": "disco lleno"}], "disco lleno"),
+    ([{"status": "pulling abc"}], "se cortó"),
+])
+def test_una_descarga_en_ollama_que_no_termina_es_un_error(server, lines, message):
+    server.lines = lines
+    with pytest.raises(RuntimeError, match=message):
+        pull_model("modelo:1b", lambda *progress: None, url=server.url)
+
+
 def test_con_ollama_cerrado_dice_que_hay_que_abrirlo():
     with ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as closed:
         port = closed.server_port
@@ -105,6 +140,9 @@ def test_con_ollama_cerrado_dice_que_hay_que_abrirlo():
     ("x[i]+=(a!=b);", 8),
     ("ñá€", 3),
     ("数据库连接", 2),
+    ("\r\n" * 500, 125),
+    ("  \n\t \n" * 200, 400),
+    (" " * 500, 5),
 ])
 def test_la_estimacion_de_tokens_no_se_queda_corta(text, real):
     assert EstimatedTokenCounter().count(text) >= real
@@ -143,9 +181,33 @@ def write_config(tmp_path, monkeypatch, text):
 def test_cada_ajuste_se_resuelve_por_separado(tmp_path, monkeypatch):
     write_config(tmp_path, monkeypatch, '[modelos]\nmotor = "ollama"\ngenerador = "comun:1b"')
     (tmp_path / "config.local.toml").write_text('[modelos]\ngenerador = "mio:1b"', encoding="utf-8")
-    llm, counter = engine.load_generator()
+    llm, counter, config = engine.load_generator()
     assert isinstance(llm, OllamaLLM) and isinstance(counter, EstimatedTokenCounter)
     assert llm.model_name == "mio:1b"
+    assert llm.num_ctx == config.max_context_tokens == 4096
+
+
+def test_los_limites_de_la_configuracion_llegan_a_ollama_y_al_prompt(tmp_path, monkeypatch):
+    write_config(tmp_path, monkeypatch, '[modelos]\nmotor = "ollama"\ngenerador = "x:1b"\n'
+                                        'contexto = 2048\nrespuesta = 128')
+    llm, _, config = engine.load_generator()
+    assert llm.num_ctx == config.max_context_tokens == 2048
+    assert config.max_new_tokens == 128
+
+
+def test_una_respuesta_que_no_deja_sitio_al_prompt_se_avisa(tmp_path, monkeypatch):
+    write_config(tmp_path, monkeypatch, '[modelos]\ncontexto = 512')
+    with pytest.raises(ValueError, match="debe ser menor"):
+        engine.generation_config()
+
+
+def test_transformers_recibe_el_modelo_elegido(tmp_path, monkeypatch):
+    write_config(tmp_path, monkeypatch,
+                 '[modelos]\nmotor = "transformers"\ngenerador = "org/modelo"')
+    monkeypatch.setattr(transformers_llm, "LLM", lambda name: ("llm", name))
+    monkeypatch.setattr(token_counter, "TokenCounter", lambda name: ("counter", name))
+    llm, counter, _ = engine.load_generator()
+    assert (llm, counter) == (("llm", "org/modelo"), ("counter", "org/modelo"))
 
 
 def test_un_motor_desconocido_nombra_los_admitidos(tmp_path, monkeypatch):

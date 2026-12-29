@@ -20,6 +20,7 @@ local-llm-rag/
 ├── frontend/                    # Aplicación web React + Vite (Fase 8, pendiente)
 ├── scripts/                     # Utilidades ejecutables con `uv run python -m scripts.<nombre>`
 │   ├── download_models.py       # Descarga por adelantado de los modelos que falten en models/
+│   ├── model.py                 # Enseña el modelo en uso y los instalados, o cambia de modelo
 │   ├── ingest.py                # Pone al día el índice con la carpeta de documentos (--docs-dir, --index-dir, --collection, --prune)
 │   ├── dump_chunks.py           # Vuelca los chunks de un índice a jsonl (referencia para anclar el dataset de evaluación)
 │   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
@@ -27,10 +28,11 @@ local-llm-rag/
 │   ├── inspect_eval.py          # Detalle por consulta de un resultado de evaluación (pendiente de validar con datos reales)
 │   ├── smoke_llm.py             # Prueba de humo del generador y del prompt, con el motor configurado
 │   └── smoke_pipeline.py        # Prueba de humo de RAGGenerator con el índice real
-├── config.toml                  # Motor y modelo generador por defecto (config.local.toml los cambia en cada ordenador)
+├── config.toml                  # Motor, modelo generador y límites por defecto (config.local.toml los cambia en cada ordenador)
 ├── models/                      # Modelos descargados para uso offline (no versionar)
 ├── src/
-│   ├── model_paths.py           # generator_engine() y generator_model(): motor y modelo elegidos; local_model_path(): su carpeta en models/, descargándolo si falta
+│   ├── model_paths.py           # Configuración ([modelos]): leer, validar y guardar en config.local.toml; local_model_path(): carpeta en models/, descargando si falta
+│   ├── model_choice.py          # installed_models(), set_model() e is_same_model(): consultar y cambiar el modelo desde cualquier cliente
 │   ├── sync.py                  # sync_library(): indexa solo lo nuevo o cambiado y borra lo que ya no está
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
 │   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
@@ -61,10 +63,10 @@ local-llm-rag/
 │   │   ├── prompts.py           # System prompt común + bloques PROGRAMMER / CONSULTANT
 │   │   ├── context_builder.py   # RetrievalResult -> fragmentos [S1..Sn]; sanitize() de delimitadores e inyecciones
 │   │   ├── history.py           # Selección de intercambios por tokens (más recientes primero)
-│   │   ├── prompt_builder.py    # Ensamblado del prompt dentro del presupuesto global de 4.096 tokens
+│   │   ├── prompt_builder.py    # Ensamblado del prompt dentro del presupuesto global (4.096 tokens por defecto)
 │   │   ├── llm.py               # LLM (Transformers): modelo en NF4/FP16 en GPU, generate() y generate_stream()
 │   │   ├── ollama.py            # OllamaLLM (misma interfaz) y EstimatedTokenCounter (estimación por exceso)
-│   │   ├── engine.py            # load_generator(): (llm, counter) del motor configurado
+│   │   ├── engine.py            # load_generator(): (llm, counter, config) del motor configurado
 │   │   ├── citations.py         # Extracción y validación estructural de referencias [S#]
 │   │   └── pipeline.py          # RAGGenerator: consulta -> retrieval -> prompt -> LLM -> respuesta validada
 │   ├── api/                     # API FastAPI (pendiente)
@@ -77,7 +79,9 @@ local-llm-rag/
 │   └── indexes/                 # Índices persistentes: qdrant_db/ (desarrollo) y eval_qdrant_db/ (evaluación)
 └── tests/
     ├── test_embedder_sin_nvidia.py  # El Embedder no consulta la gráfica en equipos sin NVIDIA
-    ├── test_model_paths.py      # Elección del modelo y descarga si falta (Hugging Face simulado)
+    ├── test_model_paths.py      # Configuración, avisos y descarga si falta (Hugging Face simulado)
+    ├── test_model_choice.py     # Consulta y cambio de modelo (Ollama simulado)
+    ├── test_ollama.py           # Motor Ollama contra un servidor simulado, elección de motor y límites
     ├── test_ingestion.py        # Lectores, pipeline, rutas relativas, document_id estable y fábrica
     ├── test_sync.py             # Actualización de la biblioteca (embedder simulado, Qdrant en carpeta temporal)
     ├── test_processing.py       # Pruebas del módulo de procesamiento
@@ -144,11 +148,11 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 - `sync_library` (`src/sync.py`): pone el índice al día con la carpeta de documentos y devuelve un `SyncReport` sin escribir en pantalla, para que lo usen el script y la API. Además del payload del chunk, cada punto guarda `content_hash` (huella del archivo), `index_version` (huella del modelo de embeddings y del código de `src/ingestion/`, `src/processing/` y `embedder.py`) y `document_chunks` (fragmentos del documento). Un documento se vuelve a procesar si alguna no coincide o faltan fragmentos; así se cubren los cambios, los cortes a medias y los índices anteriores, que no tienen marcas. `VectorStore.list_documents()` las lee agrupadas por documento. No se guarda ningún registro aparte del índice.
 - `RetrievalResult` (`src/retrieval/base.py`): resultado de la recuperación, con `chunk_id`, `score`, `payload` (el del `Chunk` indexado) y la trazabilidad por buscador (`semantic_rank`, `lexical_rank`, `semantic_score`, `lexical_score`). `BM25Index.search` devuelve diccionarios con el mismo formato que `VectorStore.search` (`id`, `score`, `payload`), y `HybridRetriever` ofrece `search_semantic`, `search_lexical` y `search_hybrid`, que devuelven `list[RetrievalResult]`. Un futuro reranker se aplicaría sobre la salida de `search_hybrid`.
 
-- `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`, `max_history_tokens=500`, `max_new_tokens=512`).
+- `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`, `max_history_tokens=500`, `max_new_tokens=512`). `contexto` y `respuesta` de la configuración cambian el primero y el último. Con Transformers se miden con el tokenizador del modelo (exactos); con Ollama, por estimación.
 - `ContextChunk` y `Exchange` (`src/generation/base.py`): `ContextChunk` es el fragmento formateado como `[DOCUMENT S#]` con su referencia temporal (`ref`), el `chunk_id` persistente, el texto, los tokens, `source` y las líneas; el mapa `S# -> chunk_id` vive en la lista de `ContextChunk` de cada respuesta. `Exchange` es un par pregunta/respuesta del historial.
 - `PromptParts` (`src/generation/base.py`): mensajes en formato chat (`system` / `user` / `assistant`), fragmentos y historial finalmente incluidos, tokens del prompt (exactos con Transformers, estimados por exceso con Ollama) y reserva para la respuesta. `build_prompt` lo construye respetando el presupuesto global: recorta primero el contexto RAG, después el historial, y nunca el system prompt ni la pregunta.
 - `GenerationResult` (`src/generation/base.py`): `answer`, `cited_refs` (válidas), `invalid_refs`, `sources` (referencia, `chunk_id`, `source` y líneas de los fragmentos realmente citados), `context_chunks` y `uncited` (había contexto pero la respuesta no cita ningún fragmento válido).
-- `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite `("token", str)` y al final `("done", GenerationResult)`, pensado para SSE en la Fase 7. Recibe `HybridRetriever` y el generador con su contador (`load_generator()`) ya construidos, sin conocer FastAPI ni el frontend.
+- `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite `("token", str)` y al final `("done", GenerationResult)`, pensado para SSE en la Fase 7. Recibe `HybridRetriever` y el generador con su contador y presupuestos (`load_generator()`) ya construidos, sin conocer FastAPI ni el frontend.
 - La validación de referencias es solo estructural (el identificador citado existe entre los fragmentos proporcionados); la correspondencia semántica entre afirmación y fuente se evalúa en la Fase 6.
 
 - Dataset de evaluación (`tests/eval/dataset_v1.json`, `src/evaluation/dataset.py`): cada pregunta tiene `id`, `query`, `lang`, `category`, `answerable` (`yes` / `partial` / `no`), `expected_answer` y `relevant`, una lista de anclas `[source, start_line, end_line, chunk_prefix, grade]` con grados 0-3. Las anclas se resuelven a `chunk_id` contra `chunks_dump.jsonl`; si el prefijo no coincide (cambio de corpus o de chunking) se detecta como deriva. Un chunk que acaba en la misma línea, empieza antes (porque ahora incluye su decorador) y conserva el prefijo sigue resolviendo el ancla. `resolve_relevance` devuelve `{query_id: {chunk_id: grado}}`, el formato que consume `metrics.py`.
