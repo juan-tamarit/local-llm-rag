@@ -1,5 +1,6 @@
 # src/generation/context_builder.py
 from __future__ import annotations
+from dataclasses import replace
 from typing import Callable
 from src.retrieval.base import RetrievalResult
 from .base import ContextChunk
@@ -18,6 +19,11 @@ _INJECTION = re.compile(
     re.IGNORECASE,
 )
 REMOVED = "[instruction-like text removed]"
+
+# Firmas de lo importado y lista de lo que no se lee: tienen su propia parte del presupuesto
+# para no desplazar al código por el que se pregunta.
+DEPENDENCY_TYPES = {"signature", "imports"}
+DEPENDENCY_SHARE = 1 / 3
 
 
 def sanitize(text: str) -> str:
@@ -83,16 +89,22 @@ def build_context(
 ) -> list[ContextChunk]:
     """Selecciona fragmentos en orden RRF dentro del presupuesto.
     Si un fragmento no cabe, se descarta y se prueba con el siguiente; del archivo que se ha
-    pedido (`requested`), el primero entra recortado."""
+    pedido (`requested`), el primero entra recortado.
+    Las firmas no cuentan para `max_chunks` y ocupan como mucho DEPENDENCY_SHARE; si al final
+    sobra sitio, se cambian por la definición entera."""
     selected: list[ContextChunk] = []
-    used = 0
+    used = dependency_used = others = 0
+    signatures: list[tuple[int, dict]] = []  # posición en `selected` y payload
     for r in results:
-        if len(selected) >= max_chunks:
-            break
         ref = f"S{len(selected) + 1}"
         payload = r.payload
+        dependency = payload.get("content_type") in DEPENDENCY_TYPES
+        if not dependency and others >= max_chunks:
+            continue
         text = format_chunk(ref, payload)
         n = count_tokens(text)
+        if dependency and dependency_used + n > max_tokens * DEPENDENCY_SHARE:
+            continue
         if used + n > max_tokens:
             if selected or not payload.get("requested"):
                 continue
@@ -101,6 +113,8 @@ def build_context(
                 continue
             text = format_chunk(ref, payload)
             n = count_tokens(text)
+        if payload.get("body"):
+            signatures.append((len(selected), payload))
         selected.append(ContextChunk(
             ref=ref, chunk_id=r.chunk_id, text=text, tokens=n,
             source=payload.get("source", ""),
@@ -109,4 +123,20 @@ def build_context(
             origin=payload.get("origin", "manual"),
         ))
         used += n
+        if dependency:
+            dependency_used += n
+        else:
+            others += 1
+    for position, payload in signatures:
+        chunk = selected[position]
+        if any(o is not chunk and o.source == chunk.source and o.start_line is not None
+               and o.start_line <= chunk.start_line and chunk.end_line <= o.end_line
+               for o in selected):
+            continue  # el código entero ya está en otro fragmento
+        text = format_chunk(chunk.ref, {**payload, "content": payload["body"],
+                                        "content_type": "code"})
+        n = count_tokens(text)
+        if used - chunk.tokens + n <= max_tokens:
+            used += n - chunk.tokens
+            selected[position] = replace(chunk, text=text, tokens=n)
     return selected

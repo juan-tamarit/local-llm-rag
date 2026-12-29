@@ -8,6 +8,7 @@ from pathlib import Path
 
 from rank_bm25 import BM25Plus
 
+from src.dependencies import DependencyGraph
 from src.embeddings.vector_store import chunk_to_payload
 from src.generation.language import STOPWORDS
 from src.ingestion.base import DocumentMetadata, ExtractedDocument, document_id_from_source
@@ -44,6 +45,8 @@ CODE_EXTENSIONS_WITH_ANY_NAME = {".py", ".pyi", ".js", ".jsx", ".ts", ".tsx"}
 # Sin transportes ni descargas: un `.git` preparado no puede hacer que listar ejecute órdenes.
 GIT_SAFETY = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 GIT_REDIRECTIONS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
+# Fragmentos de los que salen las firmas cuando no se pide un archivo.
+FOCUS_FRAGMENTS = 3
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")
 
 
@@ -59,12 +62,9 @@ class ProjectRetriever:
         if not self.root.is_dir():
             raise ValueError(f"No es una carpeta: {root}")
         self.manuals = manuals
-        self.file = None
-        if file:
-            inside = self.root / file  # si no está ahí, se toma desde la carpeta actual
-            path = inside if inside.exists() else Path(file).absolute()
-            _read_text(self.root, path)  # si no se puede leer, se avisa antes de cargar nada
-            self.file = path.resolve()
+        # Si no se puede leer, se avisa antes de cargar nada.
+        self.file = resolve_file(self.root, file) if file else None
+        self._python: dict[str, str | None] = {}
         self.requested: str | None = None  # el archivo pedido, si tiene algo que enseñar
         self.notices: list[str] = []  # lo que conviene contar de la última búsqueda
 
@@ -80,7 +80,10 @@ class ProjectRetriever:
         manuals = (self.manuals.search_hybrid(question, limit=limit, filters=filters)
                    if self.manuals else [])
         merged = [r for pair in zip_longest(project, manuals) for r in pair if r]
-        return merged[:limit]
+        merged = merged[:limit]
+        # Detrás del primer fragmento: lo preguntado va antes que lo que importa.
+        merged[1:1] = self._search_dependencies(question, project)
+        return merged
 
     def _search_project(self, question: str, limit: int) -> list[RetrievalResult]:
         """Fragmentos del archivo pedido y los que comparten palabras con la pregunta."""
@@ -113,19 +116,57 @@ class ProjectRetriever:
             results.append(RetrievalResult(chunk["chunk_id"], -negative_score, chunk))
         return results
 
+    def _search_dependencies(self, question: str, project: list[RetrievalResult]
+                             ) -> list[RetrievalResult]:
+        """Las firmas de lo que importa el código preguntado, y lo que importa y no se lee."""
+        focus: dict[str, list | None] = {}
+        if self.requested:
+            focus = {self.requested: None}
+        else:
+            for result in project[:FOCUS_FRAGMENTS]:
+                chunk = result.payload
+                focus.setdefault(chunk["source"], []).append(
+                    (chunk["start_line"], chunk["end_line"]))
+        focus = {path: lines for path, lines in focus.items() if path in self._python}
+        if not focus:
+            return []
+        graph = DependencyGraph(self._python, self.root.name)
+        definitions, notes = {}, []
+        for path, lines in focus.items():
+            for definition in graph.used_definitions(path, lines):
+                definitions[definition.path, definition.name] = definition
+            imports = graph.imports(path)
+            notes += [f"{title}: {', '.join(names)}" for title, names in (
+                ("External, not part of the project", imports.external),
+                ("Not found in the project", imports.unresolved),
+                ("Project files that are never read", imports.unread)) if names]
+        # Primero lo que nombra la pregunta y lo que usa el fragmento más parecido a ella.
+        asked = set(tokenize(question))
+        best = set(tokenize(project[0].content))
+        ordered = sorted(definitions.values(), key=lambda d: (
+            asked.isdisjoint(tokenize(d.name)), best.isdisjoint(tokenize(d.name))))
+        self.notices += [f"{path} tiene errores de sintaxis: sus dependencias pueden estar "
+                         "incompletas." for path in sorted(graph.broken)]
+        payloads = [{"source": d.path, "content": d.signature, "start_line": d.start_line,
+                     "end_line": d.end_line, "content_type": "signature", "body": d.body,
+                     "section": d.name} for d in ordered]
+        if notes:
+            payloads.append({"source": f"importaciones de {', '.join(focus)}",
+                             "content": "\n".join(dict.fromkeys(notes)), "content_type": "imports"})
+        return [RetrievalResult(f"dependency:{i}", 0.0,
+                                {**payload, "chunk_id": f"dependency:{i}", "origin": "project",
+                                 "language": "python"})
+                for i, payload in enumerate(payloads)]
+
     def _read_chunks(self) -> list[dict]:
         code, prose = CodeSplitter(), RecursiveTextSplitter()
-        paths = {p for p in _project_files(self.root, self.notices)
-                 if p.suffix.lower() in SEARCHED_EXTENSIONS}
-        if self.file:
-            paths.add(self.file)
+        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS, self.file)
+        self._python = {source: text for source, text in files.items() if source.endswith(".py")}
         chunks: dict[str, dict] = {}
-        for path in sorted(paths):
-            try:
-                text = _read_text(self.root, path)
-            except UnreadableFile:
+        for source, text in files.items():
+            if text is None:
                 continue
-            source = path.resolve().relative_to(self.root).as_posix()
+            path = Path(source)
             is_code = path.suffix.lower() == ".py"
             document = ExtractedDocument(
                 document_id_from_source(f"project:{source}"), source,
@@ -139,6 +180,32 @@ class ProjectRetriever:
                 for payload in _fit(chunk_to_payload(chunk)):
                     chunks[payload["chunk_id"]] = {**payload, "origin": "project"}
         return list(chunks.values())
+
+
+def read_files(root: Path, notices: list[str], extensions: set[str], file: Path | None = None
+               ) -> dict[str, str | None]:
+    """Los archivos del proyecto con esas extensiones, más el pedido: ruta relativa -> texto,
+    o None si no se puede leer. Es la única puerta por la que se lee el proyecto."""
+    paths = {p for p in _project_files(root, notices) if p.suffix.lower() in extensions}
+    if file:
+        paths.add(file)
+    files: dict[str, str | None] = {}
+    for path in sorted(paths):
+        try:
+            text = _read_text(root, path)
+            files[path.resolve().relative_to(root).as_posix()] = text
+        except UnreadableFile:
+            if path.is_relative_to(root):
+                files.setdefault(path.relative_to(root).as_posix(), None)
+    return files
+
+
+def resolve_file(root: Path, file: Path) -> Path:
+    """El archivo indicado, comprobando que se puede leer."""
+    inside = root / file  # si no está ahí, se toma desde la carpeta actual
+    path = inside if inside.exists() else Path(file).absolute()
+    _read_text(root, path)
+    return path.resolve()
 
 
 def _project_files(root: Path, notices: list[str]) -> list[Path]:
