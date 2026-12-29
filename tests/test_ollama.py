@@ -177,7 +177,7 @@ def test_da_las_mismas_fuentes_validadas_que_el_generador_actual(server):
 
     assert answer.cited_refs == ["S1"] and answer.invalid_refs == ["S7"]
     assert answer.sources == [{"ref": "S1", "chunk_id": "c0", "source": "db.py",
-                               "start_line": 1, "end_line": 3}]
+                               "start_line": 1, "end_line": 3, "origin": "manual"}]
     assert streamed[-1] == ("done", answer)
 
 

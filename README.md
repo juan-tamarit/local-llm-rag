@@ -161,6 +161,38 @@ usar el modelo: sirve para saber si un fallo es de la búsqueda o de la respuest
 Desde cualquier otra carpeta, indica dónde está el proyecto:
 `uv run --project C:/ruta/local-llm-rag preguntar "..."`.
 
+### Sobre tu proyecto
+
+Desde la carpeta de un proyecto Python, añade `--proyecto` (no hace falta indexar
+nada, ni siquiera los manuales):
+
+``` bash
+uv run --project C:/ruta/local-llm-rag preguntar "¿Cómo se calcula el descuento?" --proyecto
+uv run --project C:/ruta/local-llm-rag preguntar "¿Qué hace?" --archivo tienda/precios.py
+```
+
+`--proyecto` admite otra carpeta (`--proyecto C:/ruta/proyecto`); escribe la
+pregunta antes. `--archivo` indica sobre qué archivo preguntas. En las fuentes se
+distingue `proyecto:` de `manual:`.
+
+- El código se lee en cada pregunta y no se guarda: lo que acabas de guardar ya cuenta.
+- Se buscan los archivos `.py`, `.md` y `.toml`; con `--archivo`, cualquier archivo de texto.
+- La búsqueda en el proyecto es por palabras: usa nombres que aparezcan en el código
+  o en sus comentarios.
+- En un repositorio git se leen los archivos versionados y los nuevos no ignorados;
+  fuera de git se omiten las carpetas ocultas, de entornos, dependencias y cachés.
+  Los repositorios que haya dentro (submódulos incluidos) se leen según su propio git.
+  Con `--archivo` puedes pedir un archivo ignorado por git.
+- Los secretos **se reconocen por el nombre**, no por lo que contienen, así que no es una
+  garantía. No se leen, aunque los indiques o estén versionados: `.env` y sus variantes,
+  claves y certificados (también cualquier archivo con una clave privada dentro),
+  `.netrc`, `.npmrc`, `.pypirc`, `.htpasswd`, `*.tfvars`, `.docker/config.json`; las
+  carpetas `.git`, `.ssh`, `.aws`, `.gnupg`, `.kube` y `secrets`; `secrets.*` y
+  `credentials.*`; y los archivos que no sean de Python, JavaScript o TypeScript con
+  `secret` o `credential` como palabra del nombre (`credentials-prod.toml`). En cambio,
+  `credentials_form.py` se lee, y un secreto escrito dentro del código también.
+- Tampoco se leen enlaces que salgan de la carpeta, binarios ni archivos de más de 300 KB.
+
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
 

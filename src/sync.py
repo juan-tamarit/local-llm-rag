@@ -18,13 +18,11 @@ from src.embeddings.vector_store import VectorStore
 from src.ingestion.base import document_id_from_source
 from src.ingestion.factory import build_default_pipeline
 from src.processing.code_splitter import CODE_EXTENSIONS, CodeSplitter
+from src.project import ENVIRONMENT_MARKS, IGNORED_DIRS
 from src.processing.text_splitter import RecursiveTextSplitter
 
 logger = logging.getLogger(__name__)
 
-# Además de las ocultas (.git, .venv, cachés) y los entornos de Python.
-IGNORED_DIRS = {"node_modules", "bower_components", "__pycache__", "site-packages", "venv"}
-ENVIRONMENT_MARKS = ("pyvenv.cfg", "conda-meta")
 OFFICE_LOCK_PREFIX = "~$"  # lo que Office deja junto a un documento abierto
 
 
