@@ -1,10 +1,13 @@
 """De qué depende cada archivo, qué se cuenta de ello al modelo y la orden `dependencias`."""
+import subprocess
+import time
+
 import pytest
 
 from src import dependencies_cli
 from src.dependencies import DependencyGraph
 from src.generation.context_builder import build_context
-from src.project import ProjectRetriever
+from src.project import ProjectRetriever, read_files
 
 PRICES = '''"""Precios."""
 IVA = 0.21
@@ -35,7 +38,7 @@ def used(files, path="main.py", lines=None):
     ("from tienda import precios", "precios.calcular(1)"),
     ("from tienda.precios import calcular as c", "c(1)"),
     ("from tienda.precios import *", "calcular(1)"),
-    ("def f():\n    from tienda.precios import calcular", "calcular(1)"),
+    ("def f():\n    from tienda.precios import calcular", "    calcular(1)"),
     ("if TYPE_CHECKING:\n    from tienda.precios import calcular", "calcular(1)"),
     ("try:\n    from tienda.precios import calcular\nexcept ImportError:\n    pass", "calcular(1)"),
 ], ids=["punteado", "alias de módulo", "submódulo", "alias", "estrella", "en función",
@@ -57,7 +60,7 @@ def test_signature_has_decorators_and_description_but_not_the_body():
     definition = used({"precios.py": PRICES, "main.py": "from precios import calcular\ncalcular"}
                       )["calcular"]
 
-    assert definition.signature == ('@cache\ndef calcular(precio: float, iva: float=IVA) -> float:\n'
+    assert definition.signature() == ('@cache\ndef calcular(precio: float, iva: float=IVA) -> float:\n'
                                     '    """El precio con impuestos."""')
     assert "# cuerpo" in definition.body and definition.body.startswith("@cache")
     assert (definition.start_line, definition.end_line) == (5, 12)
@@ -91,10 +94,10 @@ def test_methods_used_through_an_imported_class_even_if_inherited():
 
     found = used(files)
 
-    assert "def __init__(self, n):" in found["Cesta"].signature
-    assert 'def total(self) -> int:\n        """Suma."""' in found["Cesta"].signature
-    assert "# other methods: vaciar" in found["Cesta"].signature
-    assert "def guardar(self):" in found["Base"].signature
+    assert "def __init__(self, n):" in found["Cesta"].signature()
+    assert 'def total(self) -> int:\n        """Suma."""' in found["Cesta"].signature()
+    assert "# other members: vaciar" in found["Cesta"].signature()
+    assert "def guardar(self):" in found["Base"].signature()
 
 
 def test_only_what_the_given_lines_use():
@@ -189,10 +192,10 @@ def test_context_has_the_asked_code_first_and_then_the_signatures(shop, file):
     results = ProjectRetriever(shop, file).search_hybrid("¿Qué hace total_pedido?")
 
     assert results[0].payload["source"] == "tienda/pedidos.py"
-    assert results[1].payload["content_type"] == "signature"
-    assert results[1].payload["source"] == "tienda/precios.py"
+    assert results[-1].payload["content_type"] == "signature"
+    assert results[-1].payload["source"] == "tienda/precios.py"
     text = "\n".join(r.content for r in results)
-    assert "External, not part of the project: requests\n" in text
+    assert "Not in the project (external or not found): requests\n" in text
     assert "Project files that are never read: secrets.py" in text
     assert "no-leer" not in text
 
@@ -215,9 +218,9 @@ def signatures_of(shop, budget):
 
 
 def test_body_enters_only_if_there_is_room_left(shop):
-    write(shop, {"tienda/precios.py": PRICES.replace("    return", "    # " + "largo " * 100 + "\n    return")})
-    roomy = signatures_of(shop, 5000)[1].text
-    tight = signatures_of(shop, 1000)[1].text
+    write(shop, {"tienda/precios.py": PRICES.replace("    return", "    # " + "largo " * 300 + "\n    return")})
+    roomy = signatures_of(shop, 5000)[-1].text
+    tight = signatures_of(shop, 1700)[-1].text
 
     assert "# cuerpo" in roomy and "Type: code" in roomy
     assert "# cuerpo" not in tight and "def calcular" in tight
@@ -245,7 +248,7 @@ def test_command_shows_both_directions(shop, capsys, monkeypatch):
     assert capsys.readouterr().out == (
         "tienda/pedidos.py\nDepende de:\n  tienda/precios.py\n"
         "Dependen de él: ningún archivo del proyecto\n"
-        "Dependencias externas (no se leen): requests\n"
+        "Fuera del proyecto o no encontradas (no se leen): requests\n"
         "Del proyecto, pero no se leen: secrets.py\n")
 
     dependencies_cli.main(["tienda/precios.py", "--proyecto", str(shop)])
@@ -260,3 +263,217 @@ def test_command_explains_what_it_cannot_read(shop, args, message):
         dependencies_cli.main([*args, "--proyecto", str(shop)])
 
     assert message in str(error.value.code)
+
+
+# --- lo que no puede fallar: dar un dato falso es peor que callar ---
+
+def signatures(files, path="main.py", lines=None):
+    found = tree(files).used_definitions(path, lines)
+    return [(d.path, d.signature() if callable(d.signature) else d.signature) for d in found]
+
+
+@pytest.mark.parametrize("folder", ["", "src/"], ids=["raíz", "src"])
+def test_folder_without_init_does_not_hide_a_real_package(folder):
+    project = tree({f"{folder}tienda/__init__.py": "def calcular(): pass\n",
+                    "tests/tienda/test_precios.py": "from tienda import calcular\ncalcular()\n"})
+
+    found = project.imports("tests/tienda/test_precios.py")
+
+    assert found.files == [f"{folder}tienda/__init__.py"] and not found.unresolved
+
+
+@pytest.mark.parametrize("file, statement, name", [
+    ("alembic/env.py", "from alembic import context", "alembic"),
+    ("alembic/env.py", "import alembic", "alembic"),
+    ("docker/build.py", "from docker.errors import NotFound", "docker"),
+    ("platform/x.py", "from platform import system", "platform"),
+    ("app/utils/x.py", "import logging", "logging"),
+], ids=["nombre de la carpeta", "import simple", "submódulo", "estándar", "dentro de un paquete"])
+def test_folder_without_init_does_not_hide_what_is_outside(file, statement, name):
+    files = {file: f"{statement}\n"}
+    if file.startswith("app"):
+        files.update({"app/__init__.py": "", "app/utils/logging.py": ""})
+
+    found = tree(files).imports(file)
+
+    assert found.external == [name] and not found.unresolved and not found.files
+
+
+@pytest.mark.parametrize("module", [
+    "from tkinter import *", "for Tk in range(1): pass", "with open('x') as Tk: pass",
+    "if (Tk := 1): pass", "match 1:\n    case Tk: pass", "match {}:\n    case {**Tk}: pass",
+    "def f():\n    global Tk\n    Tk = 1",
+], ids=["estrella externa", "for", "with", "walrus", "match", "match resto", "global"])
+def test_names_that_cannot_be_known_are_not_said_to_be_missing(module):
+    files = {"compat.py": f"{module}\n", "main.py": "from compat import Tk\nTk()\n"}
+
+    assert not tree(files).imports("main.py").unresolved
+    assert signatures(files) == []
+
+
+ONE = {"a.py": "def f(a): pass\n", "b.py": "def f(b): pass\n"}
+
+
+@pytest.mark.parametrize("files, shown", [
+    ({"main.py": "from m import f\nf()", "m.py": "def f(viejo): pass\ndef f(nuevo): pass\n"},
+     ["def f(nuevo):"]),
+    ({"main.py": "from m import f\nf()", "m.py": "from typing import overload\n@overload\n"
+      "def f(a: int): ...\n@overload\ndef f(a: str): ...\ndef f(a): pass\n"}, []),
+    ({"main.py": "from m import f\nf()", "m.py": "from a import *\nfrom b import *\n", **ONE},
+     ["def f(b):"]),
+    ({"main.py": "from a import *\nfrom b import *\nf()", **ONE}, ["def f(b):"]),
+    ({"main.py": "from m import f\nf()", "m.py": "try:\n    from a import f\nexcept ImportError:"
+      "\n    from b import f\n", **ONE}, []),
+    ({"main.py": "from a import f\ndef f(propia): pass\nf()", **ONE}, []),
+    ({"main.py": "from a import *\ndef f(propia): pass\nf()", **ONE}, []),
+    ({"main.py": "from a import f\ndef g(f):\n    f()", **ONE}, []),
+    ({"main.py": "from a import f\ndef g():\n    f = otra\n    f()", **ONE}, []),
+    ({"main.py": "from a import f\n[f() for f in []]\nlambda f: f()", **ONE}, []),
+    ({"main.py": "from a import f\nclass C:\n    f = 1\n    g = f", **ONE}, []),
+    ({"main.py": "def g():\n    from a import f\ndef h():\n    f()", **ONE}, []),
+], ids=["redefinida", "overload", "dos estrellas dentro", "dos estrellas", "try",
+        "propia", "propia con estrella", "parámetro", "local", "comprensión", "clase",
+        "import de otra función"])
+def test_never_the_signature_of_another_function(files, shown):
+    assert [text.split("\n")[0] for _, text in signatures(files)] == shown
+
+
+def test_import_inside_a_function_counts_only_there():
+    files = {"main.py": "def uno():\n    from a import f\n    f()\n\n"
+                        "def dos():\n    from b import f\n    f()\n", **ONE}
+
+    assert [path for path, _ in signatures(files, lines=[(1, 3)])] == ["a.py"]
+    assert [path for path, _ in signatures(files, lines=[(5, 7)])] == ["b.py"]
+
+
+def test_annotations_in_quotes_count_as_used():
+    files = {"a.py": "class A: pass\n", "main.py": "from typing import TYPE_CHECKING\n"
+             "if TYPE_CHECKING:\n    from a import A\n\ndef f(x: 'A') -> None: pass\n"}
+
+    assert [path for path, _ in signatures(files)] == ["a.py"]
+
+
+def test_class_attributes_and_grandparent_methods_are_shown():
+    files = {
+        "base.py": "class Abuela:\n    def guardar(self): pass\nclass Madre(Abuela): pass\n",
+        "m.py": "from enum import Enum\nfrom base import Madre\nclass Estado(Madre, Enum):\n"
+                "    PAGADO = 'p'\n    LARGO = '" + "x" * 500 + "'\n",
+        "main.py": "from m import Estado\nEstado.PAGADO.guardar()\n",
+    }
+
+    text = dict(signatures(files))
+
+    assert "PAGADO = 'p'" in text["m.py"] and "LARGO = ..." in text["m.py"]
+    assert "def guardar(self):" in text["base.py"]
+
+
+def shop_of(tmp_path, lines=10, helpers=8):
+    """`cerrar_pedido`, larga, que usa varias funciones y algo de fuera."""
+    names = [f"ayuda_{i}" for i in range(helpers)]
+    write(tmp_path, {
+        "ayuda.py": "".join(f"def {n}(valor):\n    return valor\n\n" for n in names),
+        "main.py": f"import requests\nfrom ayuda import {', '.join(names)}\n\n"
+                   "def cerrar_pedido(total):\n"
+                   + "".join(f"    total = {names[i % helpers]}(total)\n" for i in range(lines))
+                   + "    return total\n",
+    })
+    return ProjectRetriever(tmp_path, "main.py").search_hybrid("cerrar_pedido")
+
+
+def plain(results):
+    return [r for r in results if r.payload.get("content_type") not in ("signature", "imports")]
+
+
+@pytest.mark.parametrize("budget", [600, 1200, 2500, 5000])
+def test_signatures_never_displace_nor_repeat_the_asked_code(tmp_path, budget):
+    results = shop_of(tmp_path, lines=60)
+
+    without = build_context(plain(results), len, budget)
+    chunks = build_context(results, len, budget, room=budget + 600)
+
+    assert [c.chunk_id for c in chunks][:len(without)] == [c.chunk_id for c in without]
+    shown = [(c.source, line) for c in chunks if c.start_line
+             for line in range(c.start_line, c.end_line + 1)]
+    assert len(shown) == len(set(shown))
+
+
+def test_external_names_enter_before_the_signatures_and_cut_if_long(tmp_path):
+    results = shop_of(tmp_path)
+    code = sum(c.tokens for c in build_context(plain(results), len, 3000))
+
+    chunks = build_context(results, len, 3000, room=code + 300)
+
+    assert "requests" in chunks[len(build_context(plain(results), len, 3000))].text
+
+    write(tmp_path, {"main.py": "".join(f"import paquete_{i}\n" for i in range(200))})
+    long = ProjectRetriever(tmp_path, "main.py").search_hybrid("paquete")
+    [note] = [c for c in build_context(long, len, 1500, room=3000) if "importaciones" in c.source]
+    assert note.tokens <= 500 and note.text.endswith(", …")
+    assert all(f"{name}," in note.text + "," for name in
+               note.text.split(": ", 2)[-1].removesuffix(", …").split(", "))
+
+
+def test_a_method_already_shown_is_not_repeated_in_its_class(tmp_path):
+    write(tmp_path, {
+        "cesta.py": "class Cesta:\n    def total(self):\n        return 'mango'\n\n"
+                    "    def vaciar(self):\n        pass\n",
+        "main.py": "from cesta import Cesta\nCesta().total()\nCesta().vaciar()\n",
+    })
+    results = ProjectRetriever(tmp_path, "main.py").search_hybrid("mango")
+    method = [r for r in results if r.payload.get("section") == "Cesta.total"]
+    others = [r for r in results if r not in method and r.payload["source"] == "main.py"
+              or r.payload.get("content_type") == "signature"]
+
+    text = "".join(c.text for c in build_context([*others[:1], *method, *others[1:]], len, 5000))
+
+    assert text.count("def total") == 1 and "def vaciar" in text
+
+
+DEEP = "def f():\n    pass\n\nif x:\n    pass\n" + "elif x:\n    pass\n" * 1500
+NESTED = "x = " + "-" * 100_000 + "1\n"
+
+
+@pytest.mark.parametrize("hard", [DEEP, NESTED], ids=["elif", "operadores"])
+def test_one_hard_file_does_not_stop_the_question_or_the_command(tmp_path, capsys, hard):
+    write(tmp_path, {"m.py": hard, "main.py": "from m import f\nf()\n"})
+
+    assert ProjectRetriever(tmp_path, "main.py").search_hybrid("f")
+    dependencies_cli.main(["main.py", "--proyecto", str(tmp_path)])
+
+    assert "m.py" in capsys.readouterr().out
+
+
+def test_star_imports_stay_fast():
+    constants = [f"C{i}" for i in range(2000)]
+    files = {"consts.py": "".join(f"{c} = 1\n" for c in constants),
+             "main.py": "from consts import *\n" + "".join(f"{c}\n" for c in constants)}
+    ring = {f"m{i}.py": "".join(f"from m{j} import *\n" for j in range(30) if j != i)
+            for i in range(30)}
+    ring["main.py"] = "from m0 import *\n" + "".join(f"nada_{i}\n" for i in range(200))
+    start = time.perf_counter()
+
+    assert len(signatures(files)) == 2000
+    assert signatures(ring) == []
+    assert time.perf_counter() - start < 10
+
+
+def test_deleted_file_that_git_still_lists_is_not_there(tmp_path):
+    write(tmp_path, {"viejo.py": "", "main.py": "import viejo\n"})
+    subprocess.run(["git", "-C", str(tmp_path), "init"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(tmp_path), "add", "."], check=True, capture_output=True)
+    (tmp_path / "viejo.py").unlink()
+
+    assert read_files(tmp_path, [], {".py"}).keys() == {"main.py"}
+
+
+def test_asked_name_goes_first_and_the_folder_name_resolves(tmp_path):
+    root = write(tmp_path / "tienda", {
+        "__init__.py": "", "a.py": "def primero(): pass\ndef segundo(): pass\n",
+        "main.py": "from tienda.a import primero, segundo\nprimero()\nsegundo()\n",
+    })
+
+    results = ProjectRetriever(root, "main.py").search_hybrid("¿Qué hace segundo?")
+
+    found = [r.payload["section"] for r in results
+             if r.payload.get("content_type") == "signature"]
+    assert found == ["segundo", "primero"]

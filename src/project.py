@@ -47,6 +47,8 @@ GIT_SAFETY = {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none"}
 GIT_REDIRECTIONS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")
 # Fragmentos de los que salen las firmas cuando no se pide un archivo.
 FOCUS_FRAGMENTS = 3
+# Bastante más de las que caben en el contexto.
+MAX_SIGNATURES = 30
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY")
 
 
@@ -80,10 +82,7 @@ class ProjectRetriever:
         manuals = (self.manuals.search_hybrid(question, limit=limit, filters=filters)
                    if self.manuals else [])
         merged = [r for pair in zip_longest(project, manuals) for r in pair if r]
-        merged = merged[:limit]
-        # Detrás del primer fragmento: lo preguntado va antes que lo que importa.
-        merged[1:1] = self._search_dependencies(question, project)
-        return merged
+        return merged[:limit] + self._search_dependencies(question, project)
 
     def _search_project(self, question: str, limit: int) -> list[RetrievalResult]:
         """Fragmentos del archivo pedido y los que comparten palabras con la pregunta."""
@@ -118,7 +117,7 @@ class ProjectRetriever:
 
     def _search_dependencies(self, question: str, project: list[RetrievalResult]
                              ) -> list[RetrievalResult]:
-        """Las firmas de lo que importa el código preguntado, y lo que importa y no se lee."""
+        """Lo que importa el código preguntado y no se lee, y las firmas de lo que usa."""
         focus: dict[str, list | None] = {}
         if self.requested:
             focus = {self.requested: None}
@@ -137,7 +136,7 @@ class ProjectRetriever:
                 definitions[definition.path, definition.name] = definition
             imports = graph.imports(path)
             notes += [f"{title}: {', '.join(names)}" for title, names in (
-                ("External, not part of the project", imports.external),
+                ("Not in the project (external or not found)", imports.external),
                 ("Not found in the project", imports.unresolved),
                 ("Project files that are never read", imports.unread)) if names]
         # Primero lo que nombra la pregunta y lo que usa el fragmento más parecido a ella.
@@ -145,14 +144,19 @@ class ProjectRetriever:
         best = set(tokenize(project[0].content))
         ordered = sorted(definitions.values(), key=lambda d: (
             asked.isdisjoint(tokenize(d.name)), best.isdisjoint(tokenize(d.name))))
-        self.notices += [f"{path} tiene errores de sintaxis: sus dependencias pueden estar "
-                         "incompletas." for path in sorted(graph.broken)]
-        payloads = [{"source": d.path, "content": d.signature, "start_line": d.start_line,
-                     "end_line": d.end_line, "content_type": "signature", "body": d.body,
-                     "section": d.name} for d in ordered]
-        if notes:
+        payloads = []
+        if notes:  # delante de las firmas: es corta y evita que se invente de dónde sale algo
             payloads.append({"source": f"importaciones de {', '.join(focus)}",
                              "content": "\n".join(dict.fromkeys(notes)), "content_type": "imports"})
+        for d in ordered[:MAX_SIGNATURES]:
+            if signature := d.signature():
+                payloads.append({
+                    "source": d.path, "content": signature, "start_line": d.start_line,
+                    "end_line": d.end_line, "content_type": "signature", "body": d.body,
+                    "section": d.name, "signature_without": d.signature})
+        self.notices += [f"{path} no se puede analizar (errores de sintaxis o código demasiado "
+                         "anidado): sus dependencias pueden estar incompletas."
+                         for path in sorted(graph.broken)]
         return [RetrievalResult(f"dependency:{i}", 0.0,
                                 {**payload, "chunk_id": f"dependency:{i}", "origin": "project",
                                  "language": "python"})
@@ -195,7 +199,8 @@ def read_files(root: Path, notices: list[str], extensions: set[str], file: Path 
             text = _read_text(root, path)
             files[path.resolve().relative_to(root).as_posix()] = text
         except UnreadableFile:
-            if path.is_relative_to(root):
+            # git sigue listando lo borrado sin registrar.
+            if path.is_relative_to(root) and path.exists():
                 files.setdefault(path.relative_to(root).as_posix(), None)
     return files
 

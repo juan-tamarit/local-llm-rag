@@ -1,6 +1,8 @@
 """De qué depende cada archivo Python de un proyecto, según sus `import`.
 
 Trabaja sobre los textos que le dan: no abre archivos y nunca importa ni ejecuta código.
+No imita todo Python: cuando no se puede saber con seguridad a qué se refiere un nombre,
+ni se enseña una firma ni se dice que no existe.
 """
 import ast
 import copy
@@ -8,19 +10,62 @@ import re
 import sys
 import warnings
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 MAX_SIGNATURE_CHARS = 800
+MAX_CLASS_ATTRIBUTES = 20
+MAX_VALUE_CHARS = 60
 _DOTTED_NAME = re.compile(r"[^\W\d]\w*(?:\.[^\W\d]\w*)*")
-_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_LINE_DEFINITION = re.compile(r"^\s*(?:(?:async\s+)?(?:def|class)\s+(\w+)|(\w+)\s*=(?!=))", re.M)
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_DEFINITIONS = (*_FUNCTIONS, ast.ClassDef)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_BLOCKS = (ast.stmt, ast.excepthandler, ast.match_case)
 
 
 @dataclass
 class Imports:
     """Lo que importa un archivo."""
     files: list[str] = field(default_factory=list)       # del proyecto
-    external: list[str] = field(default_factory=list)    # biblioteca estándar y paquetes instalados
+    external: list[str] = field(default_factory=list)    # de fuera, o no encontrado
     unresolved: list[str] = field(default_factory=list)  # deberían estar en el proyecto y no están
     unread: list[str] = field(default_factory=list)      # están, pero no se pueden leer
+
+
+class Symbol(NamedTuple):
+    """Lo que significa un nombre. `kind`: "definition" (en `path`), "module", "import" (es
+    `module.name`, aún sin seguir), "missing" o "unknown" (no se puede saber)."""
+    kind: str
+    path: str = ""
+    module: str = ""
+    name: str = ""
+    node: ast.stmt | None = None
+
+
+UNKNOWN = Symbol("unknown")
+MISSING = Symbol("missing")
+
+
+class Target(NamedTuple):
+    """A qué se refiere un `import`: el módulo del proyecto o, si no lo hay, si debería haberlo."""
+    module: str | None
+    label: str
+    internal: bool = False
+
+
+@dataclass
+class Names:
+    """Los nombres de un módulo o de un bloque: el último que los define y en qué posición."""
+    names: dict[str, tuple[int, Symbol]] = field(default_factory=dict)
+    stars: list[tuple[int, str | None]] = field(default_factory=list)  # None: no se sabe qué trae
+    opaque: bool = False  # puede tener nombres que no se ven en el texto
+    position: int = 0
+
+    def bind(self, name: str, symbol: Symbol, conditional: bool = False) -> None:
+        previous = self.names.get(name)
+        if conditional and previous and previous[1] != symbol:
+            symbol = UNKNOWN
+        self.names[name] = (self.position, symbol)
 
 
 @dataclass
@@ -29,8 +74,34 @@ class Definition:
     name: str
     start_line: int
     end_line: int
-    signature: str
     body: str
+    node: ast.stmt
+    used: set[str]  # atributos que usa el código preguntado
+
+    def signature(self, shown: list[tuple[int, int]] = ()) -> str | None:
+        """La declaración sin el cuerpo, sin repetir las líneas `shown`; None si no queda nada."""
+        def is_shown(node) -> bool:
+            return any(start <= _first_line(node) and node.end_lineno <= end for start, end in shown)
+
+        overlapping = any(a <= self.end_line and self.start_line <= b for a, b in shown)
+        if overlapping and (is_shown(self.node) or not isinstance(self.node, ast.ClassDef)):
+            return None
+        try:
+            if not isinstance(self.node, ast.ClassDef):
+                text = ast.unparse(_without_body(self.node) if isinstance(self.node, _FUNCTIONS)
+                                   else self.node)
+            else:
+                members, others = _class_members(self.node, self.used, is_shown)
+                if overlapping and not members:
+                    return None
+                text = ast.unparse(_without_body(self.node, members))
+                if others:
+                    text += f"\n    # other members: {', '.join(others)}"
+        except (RecursionError, MemoryError):
+            return None
+        if len(text) > MAX_SIGNATURE_CHARS:
+            text = text[:MAX_SIGNATURE_CHARS] + " …"
+        return text
 
 
 class DependencyGraph:
@@ -39,9 +110,12 @@ class DependencyGraph:
     def __init__(self, sources: dict[str, str | None], root_name: str = ""):
         self.sources = sources
         self.root_name = root_name
-        self.broken: set[str] = set()  # archivos con errores de sintaxis que se han mirado
+        self.broken: set[str] = set()  # archivos que no se han podido analizar
         self._trees: dict[str, ast.Module | None] = {}
-        # Módulo ("tienda/precios") -> archivo; None en los paquetes sin __init__.py.
+        self._tables: dict[str, Names | None] = {}
+        self._public: dict[str, set[str] | None] = {}
+        self._found: dict[tuple[str, str], Symbol | None] = {}
+        # Módulo ("tienda/precios") -> archivo; None en las carpetas sin __init__.py.
         self._modules: dict[str, str | None] = {}
         for path in sorted(sources):
             folders = path.split("/")[:-1]
@@ -55,27 +129,38 @@ class DependencyGraph:
         self._packages = {m for m, f in self._modules.items() if f and f.endswith("__init__.py")}
         self._source_folders = [m for m in self._modules if m.split("/")[-1] == "src"]
 
+    # --- consultas ---
+
     def imports(self, path: str) -> Imports:
         """Las dependencias directas de un archivo."""
         found = Imports()
-        for node in self._imports_of(path):
+        for node in self._import_nodes(path):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    self._add(found, path, *self._resolve(path, alias.name, 0))
+                    target = self._resolve(path, alias.name, 0)
+                    if target.module is None or not self._modules.get(target.module):
+                        self._add_missing(found, target)
+                    else:
+                        self._add_file(found, path, target.module)
                 continue
-            module, label = self._resolve(path, node.module or "", node.level)
-            if module is None:
-                self._add(found, path, module, label)
+            target = self._resolve(path, node.module or "", node.level)
+            if target.module is None:
+                self._add_missing(found, target)
                 continue
+            file = self._modules.get(target.module)
             for alias in node.names:
-                submodule = _join(module, alias.name)
-                if submodule in self._modules:
-                    self._add(found, path, submodule, label)
-                    continue
-                self._add(found, path, module, label)
-                if alias.name != "*" and self._lookup(module, alias.name)[0] == "missing":
-                    where = self._modules.get(module) or module or "la raíz"
-                    found.unresolved.append(f"{alias.name} (no está definido en {where})")
+                symbol = None if alias.name == "*" else self._lookup(target.module, alias.name)
+                if symbol and symbol.kind == "module" and symbol.module == _join(
+                        target.module, alias.name):
+                    self._add_file(found, path, symbol.module)
+                elif file:
+                    self._add_file(found, path, target.module)
+                    if symbol == MISSING:
+                        found.unresolved.append(f"{alias.name} (no está definido en {file})")
+                elif node.level:
+                    found.unresolved.append(target.label + alias.name)
+                else:
+                    found.external.append(target.label.split(".")[0])
         for values in (found.files, found.external, found.unresolved, found.unread):
             values[:] = dict.fromkeys(values)
         return found
@@ -97,50 +182,340 @@ class DependencyGraph:
         """Lo definido en otros archivos que usa el código de `path` (o solo esas líneas),
         en el orden en que aparece."""
         references, attributes = self._references(path, lines)
-        bindings, stars = self._bindings(path)
         found: dict[tuple[str, str], Definition] = {}
-        for reference in references:
+        for reference, local in references:
             first, *rest = reference.split(".")
-            target = None
-            if first in bindings:
-                target = bindings[first]
-            else:
-                for module in stars:
-                    if self._exported(module, first):
-                        target, rest = ("module", module), [first, *rest]
-                        break
-            while target and target[0] == "module" and rest:
-                target = self._lookup(target[1], rest.pop(0))
-            if target and target[0] == "definition" and target[1] != path:
-                self._describe(found, target[1], target[2], attributes)
+            symbol = self._follow(local or self._find(path, first), rest)
+            if symbol.kind == "definition" and symbol.path != path:
+                self._describe(found, symbol, attributes)
         return list(found.values())
 
-    def _describe(self, found: dict, path: str, node: ast.stmt, attributes: set[str]) -> None:
-        name = _defined_names(node)[0]
-        if (path, name) in found:
+    # --- a qué se refiere un import ---
+
+    def _resolve(self, path: str, dotted: str, level: int) -> Target:
+        parts = dotted.split(".") if dotted else []
+        label = "." * level + dotted
+        folders = path.split("/")[:-1]
+        if level:
+            if level - 1 > len(folders):
+                return Target(None, label, internal=True)
+            module = "/".join(folders[:len(folders) - level + 1] + parts)
+            known = not module or module in self._modules
+            return Target(module if known else None, label, internal=True)
+        if parts[0] in sys.builtin_module_names:
+            return Target(None, label)
+        # Como Python: la carpeta del archivo y las de encima, la raíz y `src`; nunca una
+        # carpeta de dentro de un paquete.
+        own = ["/".join(folders[:depth]) for depth in range(len(folders), 0, -1)]
+        bases = [b for b in own if not self._in_package(b)]
+        stdlib = parts[0] in sys.stdlib_module_names
+        if not (stdlib and "" in self._packages):
+            bases.append("")
+        bases += [b for b in self._source_folders if not self._in_package(b)]
+        module = "/".join(parts)
+        # Un módulo o paquete normal gana a una carpeta sin __init__.py esté donde esté.
+        for base in bases:
+            if self._modules.get(_join(base, parts[0])):
+                full = _join(base, module)
+                return (Target(full, label) if full in self._modules
+                        else Target(None, label, internal=True))
+        if parts[0] == self.root_name and "" in self._packages:  # la carpeta es el propio paquete
+            rest = "/".join(parts[1:])
+            known = not rest or rest in self._modules
+            return Target(rest if known else None, label, internal=True)
+        if not stdlib:
+            for base in bases:
+                if _join(base, module) in self._modules:
+                    return Target(_join(base, module), label)
+        return Target(None, label)
+
+    def _in_package(self, folder: str) -> bool:
+        parts = folder.split("/")
+        return any("/".join(parts[:depth]) in self._packages for depth in range(1, len(parts) + 1))
+
+    def _add_missing(self, found: Imports, target: Target) -> None:
+        if target.internal:
+            found.unresolved.append(target.label)
+        else:
+            found.external.append(target.label.split(".")[0])
+
+    def _add_file(self, found: Imports, path: str, module: str) -> None:
+        target = self._modules.get(module)
+        if not target or target == path:
             return
-        lines = self.sources[path].replace("\r\n", "\n").split("\n")
-        start = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
-        body = "\n".join(lines[start - 1:node.end_lineno]).rstrip()
-        try:
-            signature = _signature(node, attributes)
-        except RecursionError:
-            return
-        if len(signature) > MAX_SIGNATURE_CHARS:
-            signature = signature[:MAX_SIGNATURE_CHARS] + " …"
-        found[path, name] = Definition(path, name, start, node.end_lineno, signature, body)
-        if isinstance(node, ast.ClassDef):  # los métodos heredados que se usan
-            missing = attributes - {n for child in node.body for n in _defined_names(child)}
-            bindings, _ = self._bindings(path)
-            module = self._module_of(path)
+        if self.sources[target] is None:
+            found.unread.append(target)
+        else:
+            found.files.append(target)
+
+    # --- qué es cada nombre ---
+
+    def _lookup(self, module: str, name: str) -> Symbol:
+        """Qué es `módulo.name`, siguiendo las reexportaciones."""
+        seen = set()
+        while True:
+            submodule = _join(module, name)
+            fallback = (Symbol("module", module=submodule)
+                        if submodule in self._modules else None)
+            if (module, name) in seen:
+                return fallback or UNKNOWN
+            seen.add((module, name))
+            path = self._modules.get(module)
+            symbol = self._find(path, name) if path else None
+            if symbol is None:
+                return fallback or MISSING
+            if symbol.kind != "import":
+                return symbol
+            module, name = symbol.module, symbol.name
+
+    def _find(self, path: str, name: str) -> Symbol | None:
+        """Lo que liga `name` en el archivo, contando sus `import *`; None si nada lo hace."""
+        if (path, name) not in self._found:
+            self._found[path, name] = self._search(path, name)
+        return self._found[path, name]
+
+    def _search(self, path: str, name: str) -> Symbol | None:
+        pending: list[str | Symbol] = [path]  # lo último gana: se mira primero
+        visited, opaque = set(), False
+        while pending:
+            item = pending.pop()
+            if isinstance(item, Symbol):
+                return item
+            if item in visited:
+                continue
+            visited.add(item)
+            table = self._table(item)
+            if table is None:
+                opaque = True
+                continue
+            opaque |= table.opaque
+            own = table.names.get(name)
+            if own:
+                pending.append(own[1])
+            for position, source in table.stars:
+                if own and position < own[0]:
+                    continue
+                public = None if source is None else self._exports(source, name)
+                if public is None:
+                    pending.append(UNKNOWN)
+                elif public:
+                    pending.append(source)
+        return UNKNOWN if opaque else None
+
+    def _exports(self, path: str, name: str) -> bool | None:
+        """Si `from archivo import *` trae ese nombre; None si no se puede saber."""
+        if path not in self._public:
+            self._public[path] = _public_names(self._tree(path))
+        public = self._public[path]
+        if public is None:
+            return None
+        if public:
+            return name in public - {""}
+        return not name.startswith("_")
+
+    def _follow(self, symbol: Symbol | None, rest: list[str]) -> Symbol:
+        if symbol is None:
+            return MISSING
+        if symbol.kind == "import":
+            symbol = self._lookup(symbol.module, symbol.name)
+        while symbol.kind == "module" and rest:
+            symbol = self._lookup(symbol.module, rest.pop(0))
+        return symbol
+
+    def _table(self, path: str) -> Names | None:
+        if path not in self._tables:
+            tree, text = self._tree(path), self.sources.get(path)
+            if tree:
+                table = self._collect(path, tree.body)
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Global):
+                        for name in node.names:
+                            table.bind(name, UNKNOWN)
+                    elif (isinstance(node, ast.Name) and node.id in ("globals", "exec")) or (
+                            isinstance(node, ast.Attribute) and node.attr == "modules"):
+                        table.opaque = True
+                table.opaque |= "__getattr__" in table.names
+            elif text is not None:  # con errores: solo lo que se ve línea a línea
+                table = self._collect(path, self._import_nodes(path))
+                for match in _LINE_DEFINITION.finditer(text):
+                    table.bind(match[1] or match[2], UNKNOWN)
+                table.opaque = True
+            else:
+                table = None
+            self._tables[path] = table
+        return self._tables[path]
+
+    def _collect(self, path: str, statements: list) -> Names:
+        """Los nombres que ligan esas sentencias, sin entrar en funciones ni clases."""
+        table, overloaded = Names(), set()
+        pending = [(node, False) for node in reversed(statements)]  # sin recursión
+        while pending:
+            node, conditional = pending.pop()
+            table.position += 1
+            if isinstance(node, _DEFINITIONS):
+                table.bind(node.name, Symbol("definition", path, name=node.name, node=node),
+                           conditional)
+                if _has_decorator(node, "overload"):
+                    overloaded.add(node.name)
+                continue
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    name, symbol = self._imported_module(path, alias)
+                    table.bind(name, symbol, conditional)
+                continue
+            if isinstance(node, ast.ImportFrom):
+                target = self._resolve(path, node.module or "", node.level)
+                for alias in node.names:
+                    if alias.name == "*":
+                        source = (None if conditional or target.module is None
+                                  else self._modules.get(target.module))
+                        table.stars.append((table.position, source))
+                    else:
+                        symbol = (UNKNOWN if target.module is None else
+                                  Symbol("import", module=target.module, name=alias.name))
+                        table.bind(alias.asname or alias.name, symbol, conditional)
+                continue
+            assigns = isinstance(node, ast.Assign) or (
+                isinstance(node, ast.AnnAssign) and node.value)
+            assigned = set(_assigned_names(node)) if assigns else set()
+            for name in _bound_names(node):
+                symbol = (Symbol("definition", path, name=name, node=node)
+                          if name in assigned else UNKNOWN)
+                table.bind(name, symbol, conditional)
+            # `with` se ejecuta siempre; el resto de bloques, según.
+            nested = conditional or not isinstance(node, (ast.With, ast.AsyncWith))
+            children = [child for child in ast.iter_child_nodes(node) if isinstance(child, _BLOCKS)]
+            pending += [(child, nested) for child in reversed(children)]
+        for name in overloaded:  # no se sabe qué variante se usa
+            table.bind(name, UNKNOWN)
+        return table
+
+    def _imported_module(self, path: str, alias: ast.alias) -> tuple[str, Symbol]:
+        """El nombre que deja `import a.b.c [as d]` y lo que significa."""
+        first = alias.asname or alias.name.split(".")[0]
+        module = self._resolve(path, alias.name, 0).module
+        if module is None:
+            return first, UNKNOWN
+        if not alias.asname:  # `import a.b.c` deja disponible `a`
+            parts = module.split("/")
+            module = "/".join(parts[:len(parts) - alias.name.count(".")])
+        return first, Symbol("module", module=module)
+
+    # --- lo que usa el código ---
+
+    def _references(self, path: str, lines: list[tuple[int, int]] | None
+                    ) -> tuple[list[tuple[str, Symbol | None]], set[str]]:
+        """Los nombres (`a`, `a.b.c`) que usa el código y que pueden venir de un `import`, cada
+        uno con el import local que lo liga (None: el del módulo), y todos los atributos, que
+        dicen qué métodos se usan aunque el objeto no sea un nombre importado (`c.total`)."""
+        def inside(number: int) -> bool:
+            return lines is None or any(start <= number <= end for start, end in lines)
+
+        tree = self._tree(path)
+        if not tree:
+            text = (self.sources.get(path) or "").split("\n")
+            names = dict.fromkeys(
+                name for number, line in enumerate(text, start=1) if inside(number)
+                and not line.lstrip().startswith(("import ", "from "))
+                for name in _DOTTED_NAME.findall(line))
+            return ([(name, None) for name in names],
+                    {part for name in names for part in name.split(".")[1:]})
+        uses, attributes = [], set()
+        pending: list[tuple[ast.AST, tuple]] = [(tree, ())]  # nodo y bloques que lo rodean
+        while pending:
+            node, scopes = pending.pop()
+            if isinstance(node, ast.Attribute) and inside(node.lineno):
+                attributes.add(node.attr)
+            if isinstance(node, (ast.Name, ast.Attribute)) and (dotted := _dotted(node)):
+                attributes.update(dotted.split(".")[1:] if inside(node.lineno) else ())
+                if isinstance(node.ctx, ast.Load) and inside(node.lineno):
+                    shadowed, local = _local_meaning(scopes, dotted.split(".")[0])
+                    if not shadowed:
+                        uses.append((node.lineno, node.col_offset, dotted, local))
+                continue
+            pending += self._children(path, node, scopes)
+        uses.sort(key=lambda use: use[:2])
+        return list(dict.fromkeys((dotted, local) for *_, dotted, local in uses)), attributes
+
+    def _children(self, path: str, node: ast.AST, scopes: tuple) -> list[tuple[ast.AST, tuple]]:
+        """Los hijos de un nodo, cada uno con los bloques que definen sus nombres locales."""
+        if isinstance(node, (*_FUNCTIONS, ast.Lambda)):
+            body = node.body if isinstance(node.body, list) else [node.body]
+            local = self._collect(path, node.body) if isinstance(node.body, list) else Names()
+            arguments = [a for a in ast.walk(node.args) if isinstance(a, ast.arg)]
+            for argument in arguments:
+                local.bind(argument.arg, UNKNOWN)
+            for child in ast.walk(node):
+                if isinstance(child, (ast.Global, ast.Nonlocal)):
+                    for name in child.names:
+                        local.names.pop(name, None)
+            outside = [*node.args.defaults, *filter(None, node.args.kw_defaults),
+                       *getattr(node, "decorator_list", [])]
+            for annotation in [a.annotation for a in arguments] + [getattr(node, "returns", None)]:
+                outside += _annotation(annotation)
+            return ([(child, scopes) for child in outside]
+                    + [(child, (*scopes, ("function", local))) for child in body])
+        if isinstance(node, ast.ClassDef):
+            inner = (*scopes, ("class", self._collect(path, node.body)))
+            outside = [*node.bases, *node.keywords, *node.decorator_list]
+            return [(c, scopes) for c in outside] + [(c, inner) for c in node.body]
+        if isinstance(node, _COMPREHENSIONS):
+            local = Names()
+            for generator in node.generators:
+                for name in _assigned_names(generator):
+                    local.bind(name, UNKNOWN)
+            scopes = (*scopes, ("function", local))
+        children = list(ast.iter_child_nodes(node))
+        if isinstance(node, ast.AnnAssign):
+            children = [c for c in children if c is not node.annotation]
+            children += _annotation(node.annotation)
+        return [(child, scopes) for child in children]
+
+    def _describe(self, found: dict, symbol: Symbol, attributes: set[str]) -> None:
+        pending = [(symbol, attributes)]
+        while pending:
+            symbol, wanted = pending.pop()
+            path, node = symbol.path, symbol.node
+            key = path, symbol.name
+            if key in found:
+                continue
+            text = self.sources[path].replace("\r\n", "\n").split("\n")
+            start = _first_line(node)
+            body = "\n".join(text[start - 1:node.end_lineno]).rstrip()
+            found[key] = Definition(path, symbol.name, start, node.end_lineno, body, node,
+                                    attributes)
+            if not isinstance(node, ast.ClassDef):
+                continue
+            # Los métodos que se usan y no están en la clase se buscan en sus bases.
+            missing = wanted - {n for child in node.body for n in _member_names(child)}
             for base in filter(None, map(_dotted, node.bases)):
                 first, *rest = base.split(".")
-                target = bindings.get(first) or self._lookup(module, first)
-                while target[0] == "module" and rest:
-                    target = self._lookup(target[1], rest.pop(0))
-                if (target[0] == "definition" and isinstance(target[2], ast.ClassDef)
-                        and missing & {n for c in target[2].body for n in _defined_names(c)}):
-                    self._describe(found, target[1], target[2], attributes)
+                parent = self._follow(self._find(path, first), rest)
+                if parent.kind == "definition" and isinstance(parent.node, ast.ClassDef):
+                    own = {n for child in parent.node.body for n in _member_names(child)}
+                    if missing & own:
+                        pending.append((parent, missing))
+                    elif missing:  # quizá lo tenga una base suya
+                        self._search_ancestors(found, parent, missing, attributes)
+
+    def _search_ancestors(self, found: dict, symbol: Symbol, missing: set[str],
+                          attributes: set[str]) -> None:
+        pending, seen = [symbol], set()
+        while pending:
+            symbol = pending.pop()
+            if (symbol.path, symbol.name) in seen:
+                continue
+            seen.add((symbol.path, symbol.name))
+            for base in filter(None, map(_dotted, symbol.node.bases)):
+                first, *rest = base.split(".")
+                parent = self._follow(self._find(symbol.path, first), rest)
+                if parent.kind == "definition" and isinstance(parent.node, ast.ClassDef):
+                    if missing & {n for c in parent.node.body for n in _member_names(c)}:
+                        self._describe(found, parent, attributes)
+                    else:
+                        pending.append(parent)
+
+    # --- el texto ---
 
     def _tree(self, path: str) -> ast.Module | None:
         if path not in self._trees:
@@ -150,7 +525,7 @@ class DependencyGraph:
                 self.broken.add(path)
         return self._trees[path]
 
-    def _imports_of(self, path: str) -> list[ast.Import | ast.ImportFrom]:
+    def _import_nodes(self, path: str) -> list[ast.Import | ast.ImportFrom]:
         tree = self._tree(path)
         if tree:  # también los de dentro de funciones, `try` y `TYPE_CHECKING`
             return [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
@@ -160,163 +535,6 @@ class DependencyGraph:
                 line_tree = _parse(line.strip())
                 nodes += line_tree.body if line_tree else []
         return nodes
-
-    def _references(self, path: str, lines: list[tuple[int, int]] | None
-                    ) -> tuple[list[str], set[str]]:
-        """Los nombres (`a`, `a.b.c`) que usa el código, y todos los atributos, que dicen qué
-        métodos se usan aunque el objeto no sea un nombre importado (`c.total`)."""
-        def inside(number: int) -> bool:
-            return lines is None or any(start <= number <= end for start, end in lines)
-
-        tree = self._tree(path)
-        if not tree:
-            text = (self.sources.get(path) or "").split("\n")
-            names = list(dict.fromkeys(
-                name for number, line in enumerate(text, start=1) if inside(number)
-                and not line.lstrip().startswith(("import ", "from "))
-                for name in _DOTTED_NAME.findall(line)))
-            return names, {part for name in names for part in name.split(".")[1:]}
-        uses = sorted(
-            (node.lineno, node.col_offset, name)
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.Name, ast.Attribute)) and inside(node.lineno)
-            and (name := _dotted(node)))
-        attributes = {n.attr for n in ast.walk(tree)
-                      if isinstance(n, ast.Attribute) and inside(n.lineno)}
-        return list(dict.fromkeys(name for *_, name in uses)), attributes
-
-    def _bindings(self, path: str) -> tuple[dict[str, tuple], list[str]]:
-        """Qué significa cada nombre importado, y los módulos importados con `*`."""
-        bindings: dict[str, tuple] = {}
-        stars: list[str] = []
-        for node in self._imports_of(path):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    module, _ = self._resolve(path, alias.name, 0)
-                    if module is None:
-                        continue
-                    if alias.asname:
-                        bindings[alias.asname] = ("module", module)
-                    else:  # `import a.b.c` deja disponible `a`
-                        parts = module.split("/")
-                        top = "/".join(parts[:len(parts) - alias.name.count(".")])
-                        bindings[alias.name.split(".")[0]] = ("module", top)
-                continue
-            module, _ = self._resolve(path, node.module or "", node.level)
-            if module is None:
-                continue
-            for alias in node.names:
-                if alias.name == "*":
-                    stars.append(module)
-                else:
-                    bindings[alias.asname or alias.name] = self._lookup(module, alias.name)
-        return bindings, stars
-
-    def _resolve(self, path: str, dotted: str, level: int) -> tuple[str | None, str]:
-        """El módulo del proyecto al que se refiere un `import`; si no, (None, por qué)."""
-        parts = dotted.split(".") if dotted else []
-        label = "." * level + dotted
-        folders = path.split("/")[:-1]
-        if level:
-            if level - 1 > len(folders):
-                return None, f"?{label}"
-            module = "/".join(folders[:len(folders) - level + 1] + parts)
-            return (module, label) if not module or module in self._modules else (None, f"?{label}")
-        if parts[0] in sys.builtin_module_names:
-            return None, label
-        # Como Python: la carpeta del archivo y las de encima, salvo que sean paquetes, y `src`.
-        own = ["/".join(folders[:depth]) for depth in range(len(folders), 0, -1)]
-        bases = [b for b in own if b not in self._packages]
-        if not (parts[0] in sys.stdlib_module_names and "" in self._packages):
-            bases.append("")
-        bases += [b for b in self._source_folders if b not in self._packages]
-        partial = False
-        for base in bases:
-            if _join(base, parts[0]) in self._modules:
-                module = _join(base, "/".join(parts))
-                if module in self._modules:
-                    return module, label
-                partial = True
-        if parts[0] == self.root_name and "" in self._packages:  # la carpeta es el propio paquete
-            module = "/".join(parts[1:])
-            if not module or module in self._modules:
-                return module, label
-            partial = True
-        return None, f"?{label}" if partial else label
-
-    def _add(self, found: Imports, path: str, module: str | None, label: str) -> None:
-        if module is None:  # "?" marca lo que no se ha podido resolver
-            if label.startswith("?"):
-                found.unresolved.append(label[1:])
-            else:
-                found.external.append(label.split(".")[0])
-            return
-        target = self._modules.get(module)
-        if not target or target == path:
-            return
-        if self.sources[target] is None:
-            found.unread.append(target)
-        else:
-            found.files.append(target)
-
-    def _module_of(self, path: str) -> str:
-        return path[:-len(".py")].removesuffix("__init__").rstrip("/")
-
-    def _lookup(self, module: str, name: str, seen: frozenset = frozenset()) -> tuple:
-        """Qué es `módulo.name`: ("definition", archivo, nodo), ("module", módulo),
-        ("missing",) o ("unknown",) si no se puede saber."""
-        submodule = _join(module, name)
-        fallback = ("module", submodule) if submodule in self._modules else ("missing",)
-        path = self._modules.get(module)
-        if not path or (module, name) in seen:
-            return fallback
-        tree = self._tree(path)
-        if not tree:
-            return fallback if fallback[0] == "module" else ("unknown",)
-        seen = seen | {(module, name)}
-        statements = list(_top_level(tree.body))
-        defining = [s for s in statements if name in _defined_names(s)]
-        for node in defining:
-            if isinstance(node, _DEFINITIONS):
-                return "definition", path, node
-        stars = []
-        for node in statements:
-            if not isinstance(node, ast.ImportFrom):
-                continue
-            source, _ = self._resolve(path, node.module or "", node.level)
-            for alias in node.names:
-                if alias.name == "*" and source is not None:
-                    stars.append(source)
-                elif (alias.asname or alias.name) == name:
-                    if source is None:
-                        return ("unknown",)  # reexporta algo externo
-                    return self._lookup(source, alias.name, seen)
-        if defining:
-            return "definition", path, defining[0]
-        for source in stars:
-            result = self._lookup(source, name, seen)
-            if result[0] != "missing":
-                return result
-        imported = any((a.asname or a.name.split(".")[0]) == name
-                       for s in statements if isinstance(s, ast.Import) for a in s.names)
-        if fallback[0] == "missing" and (imported or "__getattr__" in
-                                         {n for s in statements for n in _defined_names(s)}):
-            return ("unknown",)
-        return fallback
-
-    def _exported(self, module: str, name: str) -> bool:
-        """Si `from módulo import *` trae ese nombre."""
-        path = self._modules.get(module)
-        tree = self._tree(path) if path else None
-        if not tree:
-            return False
-        for node in _top_level(tree.body):
-            if "__all__" in _defined_names(node):
-                try:
-                    return name in ast.literal_eval(node.value)
-                except (ValueError, TypeError, AttributeError):
-                    break  # __all__ calculado
-        return not name.startswith("_") and self._lookup(module, name)[0] == "definition"
 
 
 def _join(module: str, name: str) -> str:
@@ -328,28 +546,77 @@ def _parse(text: str) -> ast.Module | None:
         warnings.simplefilter("ignore")  # avisos sobre el código ajeno
         try:
             return ast.parse(text)
-        except (SyntaxError, ValueError, RecursionError):
+        except (SyntaxError, ValueError, RecursionError, MemoryError):
             return None
 
 
-def _top_level(statements: list):
-    """Las sentencias del módulo, también las que están dentro de `if`, `try` o `with`."""
-    for node in statements:
-        yield node
-        if isinstance(node, _DEFINITIONS):
-            continue
-        for attribute in ("body", "orelse", "finalbody"):
-            yield from _top_level(getattr(node, attribute, []))
-        for handler in getattr(node, "handlers", []):
-            yield from _top_level(handler.body)
+def _local_meaning(scopes: tuple, name: str) -> tuple[bool, Symbol | None]:
+    """(tapado, import local): si un nombre local impide que sea el del módulo, o lo liga."""
+    for index in range(len(scopes) - 1, -1, -1):
+        kind, table = scopes[index]
+        if kind == "class" and index != len(scopes) - 1:
+            continue  # lo de una clase no se ve desde sus métodos
+        if name in table.names:
+            symbol = table.names[name][1]
+            imported = symbol.kind in ("import", "module")
+            return not imported, symbol if imported else None
+        if table.stars:
+            return True, None
+    return False, None
 
 
-def _defined_names(node: ast.stmt) -> list[str]:
-    if isinstance(node, _DEFINITIONS):
-        return [node.name]
+def _walk_expressions(node: ast.AST):
+    """Los nodos de una sentencia sin sus bloques ni las variables de las comprensiones."""
+    pending = [node]
+    while pending:
+        current = pending.pop()
+        yield current
+        skipped = current.target if isinstance(current, ast.comprehension) else None
+        pending += [c for c in ast.iter_child_nodes(current)
+                    if c is not skipped and not isinstance(c, (*_BLOCKS, ast.Lambda))]
+
+
+def _bound_names(node: ast.AST) -> list[str]:
+    """Todos los nombres que liga la sentencia: asignación, `for`, `with`, `:=`, `match`…"""
+    names = []
+    for child in _walk_expressions(node):
+        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+            names.append(child.id)
+        elif isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and child.name:
+            names.append(child.name)
+        elif isinstance(child, ast.MatchMapping) and child.rest:
+            names.append(child.rest)
+    if isinstance(node, ast.match_case):
+        names += [n for p in ast.walk(node.pattern)
+                  for n in (getattr(p, "name", None), getattr(p, "rest", None)) if n]
+    return names
+
+
+def _assigned_names(node: ast.AST) -> list[str]:
     targets = node.targets if isinstance(node, ast.Assign) else (
-        [node.target] if isinstance(node, ast.AnnAssign) else [])
+        [node.target] if hasattr(node, "target") else [])
     return [n.id for t in targets for n in ast.walk(t) if isinstance(n, ast.Name)]
+
+
+def _member_names(node: ast.stmt) -> list[str]:
+    return [node.name] if isinstance(node, _DEFINITIONS) else (
+        _assigned_names(node) if isinstance(node, (ast.Assign, ast.AnnAssign)) else [])
+
+
+def _public_names(tree: ast.Module | None) -> set[str] | None:
+    """Lo que dice `__all__`: vacío si no lo hay, None si no se puede saber."""
+    public: set[str] = set()
+    for node in ast.walk(tree) if tree else ():
+        if isinstance(node, ast.Attribute) and _dotted(node.value) == "__all__":
+            return None  # `__all__.append(...)`
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and node.value:
+            if "__all__" not in _assigned_names(node):
+                continue
+            try:
+                public |= set(ast.literal_eval(node.value)) | {""}  # "": hay `__all__`
+            except (ValueError, TypeError, SyntaxError, RecursionError, MemoryError):
+                return None
+    return public
 
 
 def _dotted(node: ast.expr) -> str | None:
@@ -360,30 +627,63 @@ def _dotted(node: ast.expr) -> str | None:
     return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else None
 
 
-def _signature(node: ast.stmt, attributes: set[str]) -> str:
-    """La declaración y la primera parte de su descripción, sin el cuerpo. De una clase, las
-    firmas de `__init__` y de los métodos que se usan, y los nombres de los demás."""
-    if not isinstance(node, _DEFINITIONS):
-        return ast.unparse(node)
-    if not isinstance(node, ast.ClassDef):
-        return ast.unparse(_without_body(node, []))
-    members, others = [], []
+def _annotation(node: ast.expr | None) -> list[ast.expr]:
+    """La anotación, y lo que digan las que van entre comillas."""
+    if node is None:
+        return []
+    nodes = [node]
+    for child in ast.walk(node):
+        if isinstance(child, ast.Constant) and isinstance(child.value, str):
+            tree = _parse(child.value)
+            if tree and len(tree.body) == 1 and isinstance(tree.body[0], ast.Expr):
+                for inner in ast.walk(tree.body[0].value):
+                    ast.copy_location(inner, child)
+                nodes.append(tree.body[0].value)
+    return nodes
+
+
+def _has_decorator(node: ast.stmt, *names: str) -> bool:
+    return any((_dotted(d) or "").split(".")[-1] in names
+               for d in getattr(node, "decorator_list", []))
+
+
+def _first_line(node: ast.stmt) -> int:
+    return min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", []))])
+
+
+def _class_members(node: ast.ClassDef, used: set[str], is_shown) -> tuple[list, list[str]]:
+    """Las firmas que se enseñan de una clase (atributos, `__init__` y métodos que se usan) y
+    los nombres del resto."""
+    variants: dict[str, list] = {}  # una redefinición sustituye, salvo sobrecargas y propiedades
+    attributes, others = [], []
     for child in node.body:
-        if isinstance(child, ast.AnnAssign):
-            members.append(child)
-        elif isinstance(child, _DEFINITIONS):
-            if child.name == "__init__" or child.name in attributes:
-                members.append(_without_body(child, []))
-            elif not child.name.startswith("_"):
-                others.append(child.name)
-    text = ast.unparse(_without_body(node, members))
-    return f"{text}\n    # other methods: {', '.join(others)}" if others else text
+        if isinstance(child, _FUNCTIONS):
+            keep = _has_decorator(child, "overload", "setter", "deleter") or any(
+                _has_decorator(c, "overload") for c in variants.get(child.name, []))
+            variants[child.name] = [*variants.get(child.name, []), child] if keep else [child]
+        elif isinstance(child, ast.ClassDef):
+            others.append(child.name)
+        elif isinstance(child, (ast.Assign, ast.AnnAssign)) and not is_shown(child):
+            if len(attributes) == MAX_CLASS_ATTRIBUTES:
+                others += _assigned_names(child)
+                continue
+            if child.value and len(ast.unparse(child.value)) > MAX_VALUE_CHARS:
+                child = copy.copy(child)
+                child.value = ast.Constant(...)
+            attributes.append(child)
+    methods = []
+    for name, nodes in variants.items():
+        if name == "__init__" or name in used:
+            methods += [_without_body(n) for n in nodes if not is_shown(n)]
+        elif not name.startswith("_"):
+            others.append(name)
+    return [*attributes, *methods], others
 
 
-def _without_body(node: ast.stmt, members: list[ast.stmt]) -> ast.stmt:
+def _without_body(node: ast.stmt, members: list[ast.stmt] = ()) -> ast.stmt:
     """La definición con su descripción y esos miembros en lugar del cuerpo."""
     description = (ast.get_docstring(node) or "").split("\n\n")[0][:200]
-    body = ([ast.Expr(ast.Constant(description))] if description else []) + members
+    body = ([ast.Expr(ast.Constant(description))] if description else []) + list(members)
     stub = copy.copy(node)
     stub.body = body or [ast.Expr(ast.Constant(...))]
     return stub

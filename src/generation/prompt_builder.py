@@ -65,7 +65,8 @@ def build_prompt(
     hist = select_history(history, count_tokens, min(config.max_history_tokens, remaining))
     with_hist = count_messages(_messages(system_prompt, hist, [], question))
     rag_budget = min(config.max_rag_tokens, limit - with_hist)
-    chunks = build_context(results, count_tokens, max(rag_budget, 0), config.max_rag_chunks)
+    chunks = build_context(results, count_tokens, max(rag_budget, 0), config.max_rag_chunks,
+                           room=limit - with_hist)
 
     while True:
         msgs = _messages(system_prompt, hist, chunks, question)
