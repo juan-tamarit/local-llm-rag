@@ -71,6 +71,7 @@ class OllamaLLM:
         self.model_name = model_name
         self.num_ctx = num_ctx
         self.url = url
+        self.truncated = False  # la última respuesta llegó al límite de tokens
 
     def generate(self, messages: list[dict], max_new_tokens: int = 512,
                  temperature: float = 0.0) -> str:
@@ -102,6 +103,7 @@ class OllamaLLM:
                     if piece:
                         yield piece
                     if data.get("done"):
+                        self.truncated = data.get("done_reason") == "length"
                         return
         except HTTPError as exc:
             raise RuntimeError(self._rejection(exc)) from exc

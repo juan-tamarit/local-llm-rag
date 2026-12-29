@@ -40,6 +40,7 @@ class LLM:
             local_files_only=True,
         )
         self.model.eval()
+        self.truncated = False  # la última respuesta de generate() llegó al límite de tokens
         logger.info("Modelo %s cargado (VRAM asignada: %.2f GB)",
                     model_name, torch.cuda.memory_allocated() / 1024**3)
 
@@ -66,6 +67,7 @@ class LLM:
         with torch.inference_mode():
             out = self.model.generate(**inputs, **self._gen_kwargs(max_new_tokens, temperature))
         new_tokens = out[0][inputs["input_ids"].shape[1]:]
+        self.truncated = len(new_tokens) >= max_new_tokens
         return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
     def generate_stream(self, messages: list[dict], max_new_tokens: int = 512,
