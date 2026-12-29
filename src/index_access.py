@@ -20,14 +20,23 @@ def open_index(index_dir: Path = DEFAULT_INDEX_DIR) -> VectorStore:
         raise IndexUnavailableError(f"No hay índice en {index_dir}. {how_to_index}")
     try:
         store = VectorStore(persist_dir=str(index_dir))
-    except RuntimeError as exc:
-        if "already accessed" not in str(exc):
+        try:
+            chunks = store.count()
+        except BaseException:
+            store.close()
             raise
+    except Exception as exc:
+        if isinstance(exc, RuntimeError) and "already accessed" in str(exc):
+            raise IndexUnavailableError(
+                "Otro proceso está usando el índice (otra pregunta o una actualización). "
+                "Espera a que termine, o ciérralo, y vuelve a intentarlo."
+            ) from exc
+        # Un índice dañado falla de muchas formas (sqlite, pickle, JSON): se explican igual.
         raise IndexUnavailableError(
-            "Otro proceso está usando el índice (otra pregunta o una actualización). "
-            "Espera a que termine, o ciérralo, y vuelve a intentarlo."
+            f"No se puede abrir el índice de {index_dir}: está dañado o se creó con otro modelo. "
+            f"Borra esa carpeta y vuelve a indexar. {how_to_index}\nDetalle: {exc!r}"
         ) from exc
-    if not store.count():
+    if not chunks:
         store.close()
         raise IndexUnavailableError(f"El índice de {index_dir} está vacío. {how_to_index}")
     return store

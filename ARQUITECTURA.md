@@ -35,7 +35,7 @@ local-llm-rag/
 │   ├── model_paths.py           # Configuración ([modelos]): leer, validar y guardar en config.local.toml; local_model_path(): carpeta en models/, descargando si falta
 │   ├── model_choice.py          # installed_models(), set_model() e is_same_model(): consultar y cambiar el modelo desde cualquier cliente
 │   ├── cli.py                   # Orden `preguntar`: respuesta en streaming con fuentes, o solo los fragmentos (--fragmentos)
-│   ├── index_access.py          # open_index(): abre el índice o explica por qué no se puede (falta, vacío, en uso)
+│   ├── index_access.py          # open_index(): abre el índice o explica por qué no se puede (falta, vacío, en uso, dañado o de otro modelo)
 │   ├── sync.py                  # sync_library(): indexa solo lo nuevo o cambiado y borra lo que ya no está
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
 │   │   ├── base.py              # ExtractedDocument, DocumentMetadata, BaseReader; relative_source() y document_id_from_source()
