@@ -276,3 +276,14 @@ def test_index_without_marks_is_reprocessed_keeping_chunk_ids(docs, store):
 
     assert report.updated == ["a.md", "b.py"]
     assert {p["payload"]["chunk_id"] for p in store.scroll_all()} == ids
+
+
+def test_listing_the_documents_asks_the_index_for_them_all_at_once(docs, store, monkeypatch):
+    # En local, cada página vuelve a ordenar todo el índice.
+    (docs / "a.md").write_text("".join(f"# {i}\n\ntexto\n\n" for i in range(600)), encoding="utf-8")
+    run(docs, store)
+    pages, scroll = [], store.client.scroll
+    monkeypatch.setattr(store.client, "scroll", lambda *a, **k: (pages.append(1), scroll(*a, **k))[1])
+
+    assert sum(d["chunks"] for d in store.list_documents().values()) == 601
+    assert len(pages) == 1

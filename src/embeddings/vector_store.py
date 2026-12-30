@@ -166,7 +166,8 @@ class VectorStore:
     def list_documents(self) -> Dict[str, Dict[str, Any]]:
         """Documentos indexados por `document_id`: ruta, fragmentos guardados y marcas de la ingesta."""
         documents: Dict[str, Dict[str, Any]] = {}
-        for point in self.scroll_all():
+        # De una vez: en local, cada página vuelve a ordenar todo el índice.
+        for point in self.scroll_all(batch_size=1_000_000):
             payload = point["payload"]
             document = documents.setdefault(payload["document_id"], {
                 "source": payload["source"],
