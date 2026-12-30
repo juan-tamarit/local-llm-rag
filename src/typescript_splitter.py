@@ -98,6 +98,8 @@ class TypeScriptSplitter(CodeSplitter):
             node, parent = pending.pop()
             name = (node_text(node.child_by_field_name("name"))
                     if node.type == "method_definition" else _definition_name(node))
+            if not name and node.type in FUNCTIONS:
+                continue  # un callback queda entero, como código suelto
             if not name:
                 pending += [(child, parent) for child in reversed(node.named_children)]
                 continue

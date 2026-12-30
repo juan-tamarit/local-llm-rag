@@ -321,6 +321,17 @@ def test_a_hand_written_declaration_file_exports_more_than_it_says():
     assert not graph(files).imports("main.ts").unresolved
 
 
+def test_a_callback_is_not_split_by_what_it_declares():
+    code = """app.get("/pedidos", async (req, res) => {
+  const total = lineas.reduce((s, l) => s + l.precio, 0);
+  const visibles = lineas.filter((l) => !l.oculta);
+  res.json({ total, visibles });
+});
+"""
+
+    assert [c["content"] for c in split("a.js", code)] == [code]
+
+
 def test_anonymous_functions_are_not_called_default():
     code = """const slice = createSlice({ reducers: { anadir(state) {
   state.items = state.items.filter(i => i);
