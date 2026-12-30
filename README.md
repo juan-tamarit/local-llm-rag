@@ -198,7 +198,7 @@ recibe además los nombres de lo que importa de fuera del proyecto, que no se le
 las firmas y descripciones de lo que usa (el código entero solo si sobra sitio).
 Entran después del código preguntado, sin quitarle sitio. Cuando no se puede saber
 con seguridad a qué se refiere un nombre (dos definiciones posibles, `@overload`,
-`import *` de algo externo) no se enseña ninguna firma.
+`import *` de algo externo o de un archivo que no se lee) no se enseña ninguna firma.
 
 Para ver de qué depende un archivo y quién depende de él, sin usar el modelo, desde
 la carpeta del proyecto:
@@ -211,6 +211,11 @@ uv run --project C:/ruta/local-llm-rag dependencias tienda/precios.py
 los `import` del código, sin ejecutarlo: no se ven los que se arman al vuelo
 (`importlib`) ni se cuenta el `__init__.py` que Python ejecuta de paso al importar un
 submódulo.
+
+Tampoco se sigue, ni aquí ni en el contexto, un `import` que según cómo se ejecute el
+programa puede ser otra cosa: el mismo nombre en dos carpetas `src` igual de cercanas,
+un archivo de una carpeta superior sin `__init__.py`, o un archivo junto al código que
+se llama como un módulo estándar.
 
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
