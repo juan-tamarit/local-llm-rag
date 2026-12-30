@@ -526,6 +526,20 @@ def test_a_file_in_a_folder_above_does_not_hide_a_library(files, statement):
     assert found.external in ([], [name])
 
 
+def test_doubtful_imports_are_named_as_such(tmp_path, capsys):
+    write(tmp_path, {**SERVICES, "tests/test_c.py": "from config import leer\nleer()\n"})
+
+    dependencies_cli.main(["tests/test_c.py", "--proyecto", str(tmp_path)])
+    assert "Dudosas, pueden ser más de una cosa (no se siguen): config\n" in capsys.readouterr().out
+
+    dependencies_cli.main(["a/src/config.py", "--proyecto", str(tmp_path)])
+    assert "tests/test_c.py tiene import dudosos (config)" in capsys.readouterr().err
+
+    results = ProjectRetriever(tmp_path, "tests/test_c.py").search_hybrid("¿Qué hace leer?")
+    assert any("Could be more than one module (not followed): config" in r.content
+               for r in results if r.payload.get("content_type") == "imports")
+
+
 def test_a_file_above_is_not_certain_even_if_the_root_has_another():
     assert_silent({"config.py": "def leer(a): pass\n", "app/config.py": "def leer(b): pass\n",
                    "app/api/rutas.py": "from config import leer\nleer()\n"}, "app/api/rutas.py")

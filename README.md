@@ -215,7 +215,7 @@ submódulo.
 Tampoco se sigue, ni aquí ni en el contexto, un `import` que según cómo se ejecute el
 programa puede ser otra cosa: el mismo nombre en dos carpetas `src` igual de cercanas,
 un archivo de una carpeta superior sin `__init__.py`, o un archivo junto al código que
-se llama como un módulo estándar.
+se llama como un módulo estándar. Esos `import` se nombran como dudosos.
 
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.

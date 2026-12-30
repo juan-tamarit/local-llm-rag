@@ -30,6 +30,7 @@ class Imports:
     files: list[str] = field(default_factory=list)       # del proyecto
     external: list[str] = field(default_factory=list)    # de fuera, o no encontrado
     unresolved: list[str] = field(default_factory=list)  # deberían estar en el proyecto y no están
+    ambiguous: list[str] = field(default_factory=list)   # pueden ser más de una cosa
     unread: list[str] = field(default_factory=list)      # están, pero no se pueden leer
 
 
@@ -53,9 +54,7 @@ class Target(NamedTuple):
     module: str | None
     label: str
     internal: bool = False
-
-
-AMBIGUOUS = Target(None, "")  # puede ser más de una cosa: no se dice nada de él
+    ambiguous: bool = False  # puede ser más de una cosa: no se elige ninguna
 
 
 class Binding(NamedTuple):
@@ -131,6 +130,7 @@ class DependencyGraph:
         self.sources = sources
         self.root_name = root_name
         self.broken: set[str] = set()  # archivos que no se han podido analizar
+        self.ambiguous: dict[str, list[str]] = {}  # archivo -> sus import dudosos ya vistos
         self._trees: dict[str, ast.Module | None] = {}
         self._tables: dict[str, Names | None] = {}
         self._public: dict[str, set[str] | None] = {}
@@ -183,8 +183,11 @@ class DependencyGraph:
                     found.unresolved.append(target.label + dot + alias.name)
                 else:
                     found.external.append(target.label.split(".")[0])
-        for values in (found.files, found.external, found.unresolved, found.unread):
+        for values in (found.files, found.external, found.unresolved, found.ambiguous,
+                       found.unread):
             values[:] = dict.fromkeys(values)
+        if found.ambiguous:
+            self.ambiguous[path] = found.ambiguous
         return found
 
     def dependencies(self, path: str, depth: int | None = None) -> list[tuple[str, int]]:
@@ -253,9 +256,9 @@ class DependencyGraph:
         bases = search(is_real)
         if stdlib:
             if bases and bases != [""]:  # la biblioteca estándar o el archivo del proyecto
-                return AMBIGUOUS
+                return Target(None, label, ambiguous=True)
         elif len(bases) > 1 or (any(map(is_real, above)) and not any(map(is_real, near))):
-            return AMBIGUOUS
+            return Target(None, label, ambiguous=True)
         if bases:
             full = _join(bases[0], module)
             return (Target(full, label) if full in self._modules
@@ -272,7 +275,7 @@ class DependencyGraph:
             if len(bases) == 1:
                 return Target(_join(bases[0], module), label)
             if bases or any(map(is_folder, above)):
-                return AMBIGUOUS
+                return Target(None, label, ambiguous=True)
         return Target(None, label)
 
     def _in_package(self, folder: str) -> bool:
@@ -280,9 +283,9 @@ class DependencyGraph:
         return any("/".join(parts[:depth]) in self._packages for depth in range(1, len(parts) + 1))
 
     def _add_missing(self, found: Imports, target: Target) -> None:
-        if target == AMBIGUOUS:
-            return
-        if target.internal:
+        if target.ambiguous:
+            found.ambiguous.append(target.label)
+        elif target.internal:
             found.unresolved.append(target.label)
         else:
             found.external.append(target.label.split(".")[0])

@@ -138,6 +138,7 @@ class ProjectRetriever:
             notes += [f"{title}: {', '.join(names)}" for title, names in (
                 ("Not in the project (external or not found)", imports.external),
                 ("Not found in the project", imports.unresolved),
+                ("Could be more than one module (not followed)", imports.ambiguous),
                 ("Project files that are never read", imports.unread)) if names]
         # Primero lo que nombra la pregunta y lo que usa el fragmento más parecido a ella.
         asked = set(tokenize(question))

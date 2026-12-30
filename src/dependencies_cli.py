@@ -42,12 +42,15 @@ def _show(root: Path, file: Path, depth: int | None) -> None:
     _print_levels("Dependen de él", graph.dependents(name, depth))
     for title, names in (("Fuera del proyecto o no encontradas (no se leen)", direct.external),
                          ("Sin resolver", direct.unresolved),
+                         ("Dudosas, pueden ser más de una cosa (no se siguen)", direct.ambiguous),
                          ("Del proyecto, pero no se leen", direct.unread)):
         if names:
             print(f"{title}: {', '.join(names)}")
     notices += [f"{p} no se puede analizar (errores de sintaxis o código demasiado anidado): "
                 "de él solo se siguen los import de una línea."
                 for p in sorted(graph.broken)]
+    notices += [f"{p} tiene import dudosos ({', '.join(names)}): puede depender de más archivos."
+                for p, names in sorted(graph.ambiguous.items()) if p != name]
     for notice in notices:
         print(f"Aviso: {notice}", file=sys.stderr)
 
