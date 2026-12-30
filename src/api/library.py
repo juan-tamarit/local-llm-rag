@@ -1,0 +1,273 @@
+"""La biblioteca de documentos: listarla, cambiarla y procesar lo nuevo en segundo plano.
+
+El estado no se guarda: sale de comparar los archivos con el índice, así que sigue siendo
+cierto tras reiniciar. Los archivos, el índice y el estado se tocan solo en el hilo del índice,
+así que no hacen falta cerrojos.
+"""
+import hashlib
+import logging
+import os
+import shutil
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from src.api.document_names import (EXTENSIONS, MANUALS_FOLDER, DocumentError, is_managed,
+                                    locate)
+from src.index_access import IndexUnavailableError
+from src.ingestion.base import document_id_from_source
+from src.ingestion.factory import build_default_pipeline
+from src.model_paths import EMBEDDING_MODEL, ROOT
+from src.sync import find_documents, index_version, is_current, is_partial, split_document
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DOCS_DIR = ROOT / "data" / "documents"
+UPLOAD_PREFIX, UPLOAD_SUFFIX = ".subida-", ".parcial"  # sin lector: la ingesta no lo ve
+# Fragmentos que se vectorizan de una vez: lo que puede esperar una pregunta (0,3 s en CPU).
+BATCH_SIZE = 8
+NO_TEXT = "No tiene texto que indexar."
+UNREADABLE = "No se ha podido leer: está dañado, protegido o no es del formato que dice su extensión."
+NOT_OPENED = "No se puede abrir el archivo. Comprueba que ningún programa lo tiene bloqueado."
+NOT_PROCESSED = "No se ha podido procesar. El detalle está en la consola del servidor."
+GONE = ("El archivo ya no está en la biblioteca, pero sus fragmentos siguen en las búsquedas. "
+        "Quítalo para borrarlos.")
+
+
+class Library:
+    def __init__(self, root: Path, assistant):
+        self.root = root
+        self.assistant = assistant
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="documents")
+        self._pending: dict[str, object] = {}  # documento -> encargo vigente
+        self._processing: object | None = None
+        self._errors: dict[str, tuple[str, str]] = {}  # documento -> (huella, motivo)
+        self._hashes: dict[str, tuple[tuple[int, int], str]] = {}
+        self._version = index_version(EMBEDDING_MODEL)
+        self._closing = False
+
+    def start(self) -> None:
+        """Retoma en segundo plano lo que quedó sin procesar."""
+        self.assistant.submit(self._resume)
+
+    def close(self) -> None:
+        # En el hilo del índice: lo que venga detrás ya no encola nada.
+        self.assistant.on_index(self._stop)
+        self._worker.shutdown(cancel_futures=True)
+
+    def documents(self) -> list[dict]:
+        return self.assistant.on_index(self._list)
+
+    def check_upload(self, name: str, replace: bool) -> None:
+        """Rechaza antes de recibir el documento lo que no se va a guardar."""
+        self.assistant.on_index(self._target, name, replace)
+
+    def new_upload(self):
+        """Archivo donde recibir un documento; quien lo pide lo borra si no lo entrega."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        return tempfile.NamedTemporaryFile(
+            dir=self.root, prefix=UPLOAD_PREFIX, suffix=UPLOAD_SUFFIX, delete=False)
+
+    def add(self, name: str, upload: Path, replace: bool) -> None:
+        """Pone en su sitio, de una vez, un documento ya recibido entero y lo encola."""
+        self.assistant.on_index(self._add, name, upload, replace)
+
+    def remove(self, name: str) -> None:
+        self.assistant.on_index(self._remove, name)
+
+    # Desde aquí, todo corre en el hilo del índice salvo `_process`.
+
+    def _stop(self) -> None:
+        self._closing = True  # el documento en marcha se deja entre dos lotes
+
+    def _resume(self) -> None:
+        try:
+            for leftover in self.root.glob(f"{UPLOAD_PREFIX}*{UPLOAD_SUFFIX}"):
+                leftover.unlink()
+            if self._files()[0]:
+                self._list()
+                if not self._pending:  # sin nada que hacer, el índice queda libre para la terminal
+                    self.assistant.close_unused_index()
+        except (IndexUnavailableError, OSError) as exc:
+            logger.warning("No se han podido revisar los documentos: %s", exc)
+
+    def _files(self):
+        if not self.root.is_dir():
+            return {}, []
+        return find_documents(self.root, EXTENSIONS)
+
+    def _list(self) -> list[dict]:
+        files, unreadable = self._files()
+        indexed = {d["source"]: d for d in self.assistant.indexed_documents().values()}
+        found = [self._describe(name, path, indexed.get(name)) for name, path in files.items()]
+        hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable)
+        found += [self._entry(name, "error", document, GONE) for name, document in indexed.items()
+                  if name not in files and not name.startswith(hidden)]
+        return sorted(found, key=lambda entry: entry["archivo"])
+
+    def _describe(self, name: str, path: Path, document: dict | None) -> dict:
+        """El estado de un documento; si no está al día ni ha fallado, lo encola."""
+        if name in self._pending:
+            running = self._pending[name] is self._processing
+            return self._entry(name, "procesando" if running else "pendiente", document)
+        try:
+            digest = self._hash(name, path)
+        except OSError:
+            return self._entry(name, "error", document, NOT_OPENED)
+        if is_current(document, {"content_hash": digest, "index_version": self._version}):
+            return self._entry(name, "listo", document)
+        failed_digest, reason = self._errors.get(name, (None, None))
+        if failed_digest == digest:
+            return self._entry(name, "error", document, reason)
+        self._queue(name)
+        return self._entry(name, "pendiente", document)
+
+    def _entry(self, name: str, state: str, document: dict | None, reason: str | None = None) -> dict:
+        return {"archivo": name, "estado": state,
+                "fragmentos": document["chunks"] if document else 0,
+                "motivo": reason, "modificable": not is_managed(self.root, name)}
+
+    def _hash(self, name: str, path: Path) -> str:
+        stat = path.stat()
+        seen = (stat.st_mtime_ns, stat.st_size)
+        if self._hashes.get(name, (None,))[0] != seen:
+            self._hashes[name] = seen, hashlib.sha256(path.read_bytes()).hexdigest()
+        return self._hashes[name][1]
+
+    def _target(self, name: str, replace: bool) -> Path:
+        path = locate(self.root, name)
+        if is_managed(self.root, name):
+            raise DocumentError(403, _managed_message())
+        if path.is_dir():
+            raise DocumentError(409, f"«{name}» es una carpeta.")
+        if path.exists() and not replace:
+            raise DocumentError(409, f"Ya existe «{name}». Para sustituirlo, añade ?sustituir=true.")
+        return path
+
+    def _add(self, name: str, upload: Path, replace: bool) -> None:
+        target = self._target(name, replace)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(upload, target)
+        except (FileExistsError, NotADirectoryError):
+            raise DocumentError(409, f"No se puede crear la carpeta de «{name}»: hay un archivo "
+                                     "con ese nombre.") from None
+        except PermissionError:
+            raise DocumentError(409, f"«{name}» está abierto en otro programa. Ciérralo y "
+                                     "vuelve a subirlo.") from None
+        self._hashes.pop(name, None)
+        self._queue(name)
+
+    def _remove(self, name: str) -> None:
+        document_id = document_id_from_source(name)
+        try:
+            path = locate(self.root, name)
+        except DocumentError as exc:
+            if exc.status != 409:
+                raise
+            path = None  # en el disco se escribe distinto: ese archivo no es este documento
+        in_index = document_id in self.assistant.indexed_documents()
+        if path and path.exists():
+            if is_managed(self.root, name):
+                raise DocumentError(403, _managed_message())
+            if not path.is_file():
+                raise DocumentError(404, "No existe ese documento.")
+        elif not in_index:
+            raise DocumentError(404, "No existe ese documento.")
+        self._pending.pop(name, None)
+        self._errors.pop(name, None)
+        # Primero el índice: un corte deja el archivo, que se vuelve a indexar, y no fragmentos
+        # de un documento que ya no existe.
+        if in_index:
+            self.assistant.remove_document(document_id)
+        try:
+            if path:
+                path.unlink(missing_ok=True)
+        except PermissionError:
+            raise DocumentError(409, f"«{name}» está abierto en otro programa. Ciérralo y "
+                                     "vuelve a quitarlo.") from None
+
+    def _queue(self, name: str) -> None:
+        job = self._pending[name] = object()
+        self._errors.pop(name, None)
+        if not self._closing:
+            self._worker.submit(self._process, name, job)
+
+    def _stale(self, name: str, job: object) -> bool:
+        """Si el encargo ya no vale: se ha quitado o sustituido, o el servidor se cierra."""
+        return self._closing or self._pending.get(name) is not job
+
+    def _take_copy(self, name: str, job: object, folder: Path) -> Path | None:
+        """Copia el documento para leerlo sin tener abierto el original, que se puede cambiar."""
+        if self._stale(name, job):
+            return None
+        self._processing = job
+        copy = folder / name
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copyfile(self.root / name, copy)
+        except FileNotFoundError:
+            del self._pending[name]
+            return None
+        return copy
+
+    def _process(self, name: str, job: object) -> None:
+        on_index = self.assistant.on_index
+        digest = None
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                copy = on_index(self._take_copy, name, job, Path(folder))
+                if not copy:
+                    return
+                digest = hashlib.sha256(copy.read_bytes()).hexdigest()
+                try:
+                    chunks = split_document(build_default_pipeline(base_dir=folder), copy)
+                except Exception as exc:
+                    logger.warning("No se ha podido leer %s: %r", name, exc)
+                    on_index(self._fail, name, job, digest, UNREADABLE)
+                    return
+            vectors = []
+            for start in range(0, len(chunks), BATCH_SIZE):
+                if self._stale(name, job):
+                    return
+                texts = [chunk.content for chunk in chunks[start:start + BATCH_SIZE]]
+                vectors += on_index(self.assistant.embed, texts)
+            on_index(self._publish, name, job, digest, chunks, vectors)
+        except IndexUnavailableError as exc:  # no es culpa del documento: se reintentará
+            logger.warning("%s sigue pendiente: %s", name, exc)
+            on_index(self._forget, name, job)
+        except Exception:
+            logger.exception("Fallo al procesar %s", name)
+            digest = digest or self._hashes.get(name, (None, None))[1]
+            on_index(self._fail, name, job, digest, NOT_PROCESSED)
+
+    def _publish(self, name: str, job: object, digest: str, chunks: list, vectors: list) -> None:
+        if self._stale(name, job):
+            return
+        self.assistant.replace_document(
+            document_id_from_source(name), chunks, vectors,
+            {"content_hash": digest, "index_version": self._version,
+             "document_chunks": len(chunks)})
+        if chunks:
+            del self._pending[name]
+        else:
+            self._fail(name, job, digest, NO_TEXT)
+
+    def _fail(self, name: str, job: object, digest: str | None, reason: str) -> None:
+        if self._stale(name, job):
+            return
+        del self._pending[name]
+        self._errors[name] = digest, reason
+        document_id = document_id_from_source(name)
+        # Como en la ingesta: la versión anterior se conserva, pero no un documento a medias.
+        if is_partial(self.assistant.indexed_documents().get(document_id)):
+            self.assistant.remove_document(document_id)
+
+    def _forget(self, name: str, job: object) -> None:
+        if not self._stale(name, job):
+            del self._pending[name]
+
+
+def _managed_message() -> str:
+    return (f"`{MANUALS_FOLDER}/` y las carpetas de manuales descargados las gestiona la descarga "
+            "de manuales: no se suben ni se quitan archivos sueltos.")

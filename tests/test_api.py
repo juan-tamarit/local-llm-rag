@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from src import model_choice
 from src.api import app as api
+from src.api import library
 from src.embeddings.vector_store import VectorStore
 from src import project as project_reading
 from src.generation import engine, ollama
@@ -27,6 +28,12 @@ LOCAL = "http://127.0.0.1:8000"
 @pytest.fixture(autouse=True)
 def fake_embedder(monkeypatch):
     monkeypatch.setitem(sys.modules, "src.embeddings.embedder", SimpleNamespace(Embedder=FakeEmbedder))
+
+
+@pytest.fixture(autouse=True)
+def empty_library(monkeypatch, tmp_path):
+    # La biblioteca de verdad no se toca desde las pruebas.
+    monkeypatch.setattr(library, "DEFAULT_DOCS_DIR", tmp_path / "biblioteca")
 
 
 class FakeLLM:

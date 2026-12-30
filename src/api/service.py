@@ -3,6 +3,7 @@ import shutil
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from threading import Condition
 from types import SimpleNamespace
@@ -10,8 +11,9 @@ from typing import Callable
 
 from src.asking import (NO_SOURCES_NOTICE, file_left_out_notice, manuals_retriever,
                         without_manuals_notice)
+from src.embeddings.vector_store import VectorStore
 from src.generation.base import Abandoned, Cancellation, Exchange, GenerationConfig, Mode
-from src.index_access import NoManualsError, open_index
+from src.index_access import NoManualsError, empty_index_error, open_index
 from src.model_choice import installed_models, is_same_model
 from src.model_paths import generator_engine, generator_model, model_settings
 from src.project import ProjectRetriever
@@ -31,6 +33,7 @@ class Assistant:
         self._index = ThreadPoolExecutor(max_workers=1, thread_name_prefix="index")
         self._store = None
         self._manuals = None
+        self._words_outdated = False  # la búsqueda por palabras no ve aún los últimos cambios
         # ponytail: se genera de una respuesta en una; dos modelos a la vez no caben en la gráfica.
         self._queue: deque = deque()  # por orden de llegada; responde la primera
         self._turn = Condition()
@@ -40,6 +43,40 @@ class Assistant:
     def close(self) -> None:
         self._index.submit(self._close_index).result()
         self._index.shutdown()
+
+    def submit(self, task, *args):
+        return self._index.submit(task, *args)
+
+    def on_index(self, task, *args):
+        """Ejecuta `task` en el hilo del índice, después de lo que haya pendiente, y lo espera."""
+        return self.submit(task, *args).result()
+
+    # Estas, hasta `fragments`, solo desde una tarea de ese hilo.
+
+    def indexed_documents(self) -> dict:
+        try:
+            return self._open_store().list_documents()
+        except NoManualsError:
+            return {}
+
+    def embed(self, texts: list[str]) -> list:
+        return self._load_manuals().embedder.embed_passages(texts)
+
+    def replace_document(self, document_id: str, chunks: list, vectors: list, payload: dict) -> None:
+        """Cambia de una vez los fragmentos de un documento; crea el índice si no lo hay."""
+        store = self._open_store(create=True)
+        store.delete_by_document(document_id)
+        if chunks:
+            store.add_chunks(chunks, vectors, payload)
+        self._words_outdated = True
+
+    def remove_document(self, document_id: str) -> None:
+        self._open_store().delete_by_document(document_id)
+        self._words_outdated = True
+
+    def close_unused_index(self) -> None:
+        if not self._manuals:
+            self._close_index()
 
     def fragments(self, question: str, project: ProjectRetriever | None) -> dict:
         retriever, notices = self._retriever(project)
@@ -108,29 +145,47 @@ class Assistant:
     def _retriever(self, project: ProjectRetriever | None):
         """Dónde buscar y lo que hay que avisar."""
         try:
-            manuals = self._index.submit(self._open_manuals).result()
+            self.on_index(self._open_manuals)
         except NoManualsError as exc:
             if not project:
                 raise
             return project, [without_manuals_notice(exc)]
-        on_index_thread = SimpleNamespace(search_hybrid=lambda *args, **options: self._index.submit(
-            manuals.search_hybrid, *args, **options).result())
+        on_index_thread = SimpleNamespace(search_hybrid=lambda *args, **options: self.on_index(
+            partial(self._search, *args, **options)))
         if not project:
             return on_index_thread, []
         project.manuals = on_index_thread
         return project, []
 
-    def _open_manuals(self):
-        # Sin manuales no se guarda nada: se vuelve a mirar en la siguiente pregunta.
-        if not self._manuals:
-            store = open_index(self.index_dir)
+    def _open_store(self, create: bool = False):
+        if not self._store:
             try:
-                self._manuals = manuals_retriever(store)
-            except BaseException:
-                store.close()
-                raise
-            self._store = store
+                self._store = open_index(self.index_dir)
+            except NoManualsError:
+                if not create:
+                    raise
+                self._store = VectorStore(persist_dir=str(self.index_dir))
+        return self._store
+
+    def _load_manuals(self):
+        """El buscador de los manuales, aunque el índice aún esté vacío o no exista."""
+        # Sin documentos no se guarda nada: se vuelve a mirar en la siguiente pregunta.
+        if not self._manuals:
+            self._manuals = manuals_retriever(self._open_store(create=True))
+            self._words_outdated = False
         return self._manuals
+
+    def _open_manuals(self):
+        """Comprueba que hay dónde buscar."""
+        if not self._open_store().count():
+            raise empty_index_error(self.index_dir)
+        self._load_manuals()
+
+    def _search(self, *args, **options):
+        if self._words_outdated:  # aquí y no tras cada documento: rehacerla cuesta
+            self._manuals.refresh()
+            self._words_outdated = False
+        return self._manuals.search_hybrid(*args, **options)
 
     def _close_index(self) -> None:
         if self._store:

@@ -1,4 +1,4 @@
-"""Sirve el asistente en este ordenador: preguntas, fragmentos, dependencias y estado por HTTP.
+"""Sirve el asistente en este ordenador: preguntas, documentos, dependencias y estado por HTTP.
 
     uv run servir
 """
@@ -14,14 +14,17 @@ from typing import Annotated, Literal
 
 import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StringConstraints,
                       field_validator, model_validator)
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
+from starlette.requests import ClientDisconnect
 
-from src.api import service
+from src.api import library, service
+from src.api.document_names import DocumentError
 from src.asking import MODES
 from src.dependencies_cli import gather
 from src.generation.base import Cancellation, Exchange
@@ -36,6 +39,10 @@ UNEXPECTED = "Error inesperado. El detalle está en la consola del servidor."
 NO_MEMORY = "La gráfica se ha quedado sin memoria. Elige un modelo más pequeño."
 CLOSING = "El servidor se ha cerrado: la respuesta está incompleta."
 MAX_BODY_BYTES = 2_000_000
+MAX_DOCUMENT_BYTES = 50_000_000
+DOCUMENTS = "/api/documentos"
+TOO_BIG = f"El documento es demasiado grande (máximo {MAX_DOCUMENT_BYTES // 1_000_000} MB)."
+CUT_UPLOAD = "La subida se ha cortado: no se ha guardado nada."
 REFUSALS = {404: "No existe esa dirección.", 405: "Esa dirección no admite ese método.",
             413: "La petición es demasiado grande."}
 
@@ -118,17 +125,40 @@ def _levels(files: list[tuple[str, int]]) -> list[dict]:
     return [{"archivo": path, "distancia": level} for path, level in files]
 
 
-def create_app(index_dir: Path = DEFAULT_INDEX_DIR) -> FastAPI:
+async def _receive(request: Request, documents: library.Library, name: str, replace: bool) -> None:
+    """Guarda el cuerpo según llega y solo lo entrega a la biblioteca si está entero."""
+    upload = await run_in_threadpool(documents.new_upload)
+    path = Path(upload.name)
+    try:
+        size = 0
+        with upload:
+            async for piece in request.stream():
+                size += len(piece)  # lo anunciado en Content-Length no basta
+                if size > MAX_DOCUMENT_BYTES:
+                    raise DocumentError(413, TOO_BIG)
+                upload.write(piece)
+        await run_in_threadpool(documents.add, name, path, replace)
+    except ClientDisconnect:
+        raise DocumentError(400, CUT_UPLOAD) from None
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def create_app(index_dir: Path = DEFAULT_INDEX_DIR, docs_dir: Path | None = None) -> FastAPI:
     assistant = service.Assistant(index_dir)
+    documents = library.Library(docs_dir or library.DEFAULT_DOCS_DIR, assistant)
 
     @asynccontextmanager
     async def lifespan(app):
+        documents.start()
         yield
+        documents.close()
         assistant.close()
 
     # Sin las páginas de documentación: cargan archivos de internet.
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
     app.add_middleware(_LocalOnly)
+    app.state.assistant, app.state.library = assistant, documents
 
     # `def` y no `async def`: leer el proyecto y buscar bloquean, y así van fuera del bucle.
     @app.get("/api/estado")
@@ -150,6 +180,22 @@ def create_app(index_dir: Path = DEFAULT_INDEX_DIR) -> FastAPI:
         return _EventStream(lambda emit, cancel: assistant.answer(
             body.pregunta, MODES[body.modo], project, history, cancel, emit))
 
+    @app.get(DOCUMENTS)
+    def list_documents():
+        return {"documentos": documents.documents()}
+
+    @app.put(DOCUMENTS + "/{name:path}", status_code=202)
+    async def upload_document(name: str, request: Request, sustituir: bool = False):
+        await run_in_threadpool(documents.check_upload, name, sustituir)
+        await _receive(request, documents, name, sustituir)
+        return {"archivo": name, "estado": "pendiente"}
+
+    @app.delete(DOCUMENTS + "/{name:path}")
+    def remove_document(name: str):
+        documents.remove(name)
+        return {"archivo": name}
+
+    app.add_exception_handler(DocumentError, lambda request, exc: _error(exc.status, str(exc)))
     app.add_exception_handler(RequestValidationError, _invalid_request)
     app.add_exception_handler(HTTPException, _refused)
     for failure, status in ((ValueError, 400), (IndexUnavailableError, 503),
@@ -203,13 +249,14 @@ class _LocalOnly:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and (refusal := _refusal(scope["method"], Headers(scope=scope))):
+        if scope["type"] == "http" and (refusal := _refusal(
+                scope["method"], scope["path"], Headers(scope=scope))):
             await _error(*refusal)(scope, receive, send)
         else:
             await self.app(scope, receive, send)
 
 
-def _refusal(method: str, headers: Headers) -> tuple[int, str] | None:
+def _refusal(method: str, path: str, headers: Headers) -> tuple[int, str] | None:
     # Sin Origin (una imagen, un `fetch` sin CORS), el navegador aún dice de dónde viene.
     if headers.get("sec-fetch-site") in ("cross-site", "same-site"):
         return 403, "No se atienden peticiones de otras páginas."
@@ -226,8 +273,9 @@ def _refusal(method: str, headers: Headers) -> tuple[int, str] | None:
     # No con el `max_body_size` de FastAPI, que responde en texto y en inglés.
     if "transfer-encoding" in headers:
         return 411, "La petición debe indicar su tamaño (Content-Length)."
-    if int(headers.get("content-length") or 0) > MAX_BODY_BYTES:
-        return 413, REFUSALS[413]
+    upload = method == "PUT" and path.startswith(DOCUMENTS + "/")
+    if int(headers.get("content-length") or 0) > (MAX_DOCUMENT_BYTES if upload else MAX_BODY_BYTES):
+        return 413, TOO_BIG if upload else REFUSALS[413]
     return None
 
 
@@ -302,9 +350,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--puerto", type=int, default=8000)
     parser.add_argument("--index-dir", type=Path, default=DEFAULT_INDEX_DIR,
                         help="carpeta del índice (por defecto, la del proyecto)")
+    parser.add_argument("--documentos", type=Path,
+                        help="carpeta de la biblioteca (por defecto, data/documents del proyecto)")
     args = parser.parse_args(argv)
     # Las respuestas a medias no pueden alargar el cierre con Ctrl+C.
-    uvicorn.run(create_app(args.index_dir), host=HOST, port=args.puerto,
+    uvicorn.run(create_app(args.index_dir, args.documentos), host=HOST, port=args.puerto,
                 timeout_graceful_shutdown=3)
 
 

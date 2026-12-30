@@ -1,0 +1,521 @@
+"""Los documentos por la API: índice real en carpeta temporal y embedder simulado."""
+import asyncio
+import os
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Thread
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+
+from src.api import app as api
+from src.api import library, service
+from src.embeddings.vector_store import VectorStore
+from src.sync import sync_library
+from tests.test_cli import VECTOR
+
+LOCAL = "http://127.0.0.1:8000"
+
+
+class Embedder:
+    """Se puede detener antes de un lote para mirar qué pasa a medias."""
+
+    model_name = "intfloat/multilingual-e5-small"
+    gate: Event | None = None
+    batches: list = []
+
+    def count_tokens(self, text):
+        return len(text.split())
+
+    def embed_passages(self, texts):
+        Embedder.batches.append(list(texts))
+        return [VECTOR for _ in texts]
+
+    def embed_queries(self, query):
+        return [VECTOR]
+
+
+@pytest.fixture(autouse=True)
+def fake_embedder(monkeypatch):
+    Embedder.gate, Embedder.batches = None, []
+    monkeypatch.setitem(sys.modules, "src.embeddings.embedder", SimpleNamespace(Embedder=Embedder))
+
+
+@pytest.fixture
+def docs(tmp_path):
+    return tmp_path / "biblioteca"
+
+
+@pytest.fixture
+def index(tmp_path):
+    return tmp_path / "indice"
+
+
+def serve(index, docs):
+    return TestClient(api.create_app(index, docs), base_url=LOCAL)
+
+
+@pytest.fixture
+def client(index, docs):
+    with serve(index, docs) as test_client:
+        yield test_client
+
+
+def put(client, name, content=b"# Titulo\n\nLa berenjena es morada.", **params):
+    return client.put(f"/api/documentos/{name}", content=content, params=params)
+
+
+def listing(client):
+    response = client.get("/api/documentos")
+    assert response.status_code == 200, response.text
+    return {d["archivo"]: d for d in response.json()["documentos"]}
+
+
+def wait_for(client, name, state):
+    deadline = time.monotonic() + 10
+    while (found := listing(client).get(name, {})).get("estado") != state:
+        assert time.monotonic() < deadline, f"{name}: {found}"
+        time.sleep(0.02)
+    return found
+
+
+def found_texts(client, question="berenjena"):
+    response = client.post("/api/fragmentos", json={"pregunta": question})
+    assert response.status_code == 200, response.text
+    return [f["texto"] for f in response.json()["fragmentos"]]
+
+
+def indexed(client, index):
+    """Lo que hay en el índice; hay que cerrar antes el servidor."""
+    store = VectorStore(persist_dir=str(index))
+    try:
+        return {d["source"]: d["chunks"] for d in store.list_documents().values()}
+    finally:
+        store.close()
+
+
+def lexical_hits(client, word):
+    """Solo BM25: lo que la búsqueda por palabras encuentra."""
+    assistant = client.app.state.assistant
+    found_texts(client, word)  # pone al día la búsqueda por palabras
+    return assistant.on_index(lambda: [r.content for r in assistant._manuals.search_lexical(word)])
+
+
+def test_the_first_document_creates_the_index_and_is_found_by_words(client, docs, index):
+    assert listing(client) == {}
+    assert not index.exists()
+    for name in ("otro.md", "tercero.md"):  # BM25 no puntúa palabras que están en todo
+        assert put(client, name, b"# Nada\n\nSin relacion.").status_code == 202
+
+    response = put(client, "guias/huerta.md")
+
+    assert response.status_code == 202
+    assert response.json() == {"archivo": "guias/huerta.md", "estado": "pendiente"}
+    found = wait_for(client, "guias/huerta.md", "listo")
+    assert found == {"archivo": "guias/huerta.md", "estado": "listo", "fragmentos": 1,
+                     "motivo": None, "modificable": True}
+    assert (docs / "guias" / "huerta.md").read_bytes().endswith(b"morada.")
+    assert lexical_hits(client, "berenjena") == ["# Titulo\n\nLa berenjena es morada."]
+
+
+def test_the_index_is_what_the_ingest_script_would_leave(client, docs, index):
+    put(client, "a.md")
+    put(client, "b.py", b"def f():\n    return 1\n")
+    wait_for(client, "a.md", "listo")
+    wait_for(client, "b.py", "listo")
+    client.__exit__(None, None, None)
+    store = VectorStore(persist_dir=str(index))
+    try:
+        report = sync_library(docs, store, Embedder())
+    finally:
+        store.close()
+
+    assert report.unchanged == ["a.md", "b.py"] and not report.removed
+
+
+def test_replacing_needs_to_be_asked_for(client, docs):
+    for name in ("otro.md", "tercero.md"):  # BM25 no puntúa palabras que están en casi todo
+        put(client, name, b"# Nada\n\nSin relacion.")
+        wait_for(client, name, "listo")
+    put(client, "a.md", b"# Vieja\n\nrabano")
+    wait_for(client, "a.md", "listo")
+    assert lexical_hits(client, "rabano")  # la búsqueda por palabras ya conoce la versión vieja
+
+    response = put(client, "a.md", b"# Nueva\n\npepino")
+
+    assert response.status_code == 409 and "sustituir=true" in response.json()["error"]
+    assert b"rabano" in (docs / "a.md").read_bytes()
+    assert put(client, "a.md", b"# Nueva\n\npepino", sustituir="true").status_code == 202
+    wait_for(client, "a.md", "listo")
+    assert lexical_hits(client, "pepino") == ["# Nueva\n\npepino"]
+    assert lexical_hits(client, "rabano") == []
+
+
+def test_a_name_differing_only_in_case_is_not_another_document(client, docs):
+    put(client, "Guias/a.md")
+
+    for name in ("Guias/A.md", "guias/b.md"):
+        response = put(client, name, sustituir="true")
+        assert response.status_code == 409, name
+    assert [p.name for p in docs.rglob("*.md")] == ["a.md"]
+
+
+@pytest.mark.parametrize("name", [
+    "%2E%2E/fuera.md", "a/%2E%2E/%2E%2E/fuera.md", "%2E/a.md", "a//b.md", "%2Fetc/a.md",
+    "a%5C..%5Cfuera.md", "C%3A/a.md", "a.md%3Aoculto.md", "CON.md", "nul.txt.md", "com1/a.md",
+    "LPT%C2%B9.md", "a.md.", "a.md%20", "carpeta./a.md", "carpeta%20/a.md", ".oculta/a.md",
+    "node_modules/a.md", "~$a.docx", "a%00.md", "a%3F.md", "a%01.md", "x" * 201 + ".md",
+    "manuales/python/a.html", "MANUALES/a.md",
+])
+def test_names_that_do_not_belong_in_the_library_write_nothing(client, docs, tmp_path, name):
+    before = sorted(tmp_path.rglob("*"))
+
+    response = put(client, name)
+
+    assert response.status_code in (400, 403), f"{name}: {response.status_code} {response.text}"
+    assert response.json()["error"]
+    assert [p for p in sorted(tmp_path.rglob("*")) if p != docs] == before
+    assert client.delete(f"/api/documentos/{name}").status_code in (400, 403, 404)
+
+
+@pytest.mark.parametrize("name", ["a.txt", "a", "a.exe", ".md"])
+def test_only_extensions_with_a_reader(client, name):
+    response = put(client, name)
+
+    assert response.status_code == 400 and ".md" in response.json()["error"]
+
+
+def test_a_downloaded_manual_is_not_touched(client, docs):
+    folder = docs / "descargas"
+    folder.mkdir(parents=True)
+    (folder / ".manual-descargado").write_text("a.md", encoding="utf-8")
+    (folder / "a.md").write_text("# A\n\nuno", encoding="utf-8")
+
+    assert put(client, "descargas/b.md").status_code == 403
+    assert put(client, "descargas/a.md", sustituir="true").status_code == 403
+    assert client.delete("/api/documentos/descargas/a.md").status_code == 403
+    assert (folder / "a.md").exists() and not (folder / "b.md").exists()
+    assert wait_for(client, "descargas/a.md", "listo")["modificable"] is False
+
+
+@pytest.mark.skipif(os.name != "nt", reason="uniones de Windows")
+def test_a_link_that_leaves_the_library_is_not_followed(client, docs, tmp_path):
+    outside = tmp_path / "fuera"
+    outside.mkdir()
+    (outside / "secreto.md").write_text("x", encoding="utf-8")
+    docs.mkdir(exist_ok=True)
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(docs / "enlace"), str(outside)],
+                   check=True, capture_output=True)
+
+    assert put(client, "enlace/a.md").status_code == 403
+    assert client.delete("/api/documentos/enlace/secreto.md").status_code == 403
+    assert [p.name for p in outside.iterdir()] == ["secreto.md"]
+
+
+def test_a_document_that_is_too_big_is_refused(client, docs, monkeypatch):
+    monkeypatch.setattr(api, "MAX_DOCUMENT_BYTES", 10)
+
+    assert put(client, "a.md", b"x" * 11).status_code == 413
+    assert put(client, "b.md", b"x" * 10).status_code == 202
+    assert sorted(p.name for p in docs.iterdir()) == ["b.md"]
+
+
+def upload_in_pieces(app, messages):
+    """Una subida ASGI de la que se decide lo que llega; devuelve el estado de la respuesta."""
+    sent = []
+    pending = list(messages)
+
+    async def receive():
+        return pending.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
+             "http_version": "1.1", "method": "PUT", "path": "/api/documentos/a.md",
+             "raw_path": b"/api/documentos/a.md", "query_string": b"sustituir=true",
+             "root_path": "", "scheme": "http", "server": ("127.0.0.1", 8000),
+             "client": ("127.0.0.1", 5),
+             "headers": [(b"host", b"127.0.0.1:8000"), (b"content-length", b"4")]}
+    asyncio.run(app(scope, receive, send))
+    return sent[0]["status"]
+
+
+def piece(body, more=True):
+    return {"type": "http.request", "body": body, "more_body": more}
+
+
+def test_the_size_is_counted_while_receiving(client, docs, monkeypatch):
+    monkeypatch.setattr(api, "MAX_DOCUMENT_BYTES", 10)
+
+    status = upload_in_pieces(client.app, [piece(b"x" * 8), piece(b"x" * 8)])
+
+    assert status == 413
+    assert list(docs.iterdir()) == []
+
+
+def test_a_cut_upload_leaves_the_previous_document(client, docs):
+    put(client, "a.md", b"entero")
+
+    status = upload_in_pieces(client.app, [piece(b"med"), {"type": "http.disconnect"}])
+
+    assert status == 400
+    assert (docs / "a.md").read_bytes() == b"entero"
+    assert sorted(p.name for p in docs.iterdir()) == ["a.md"]
+
+
+def test_leftovers_of_a_cut_upload_are_removed_on_start(index, docs):
+    docs.mkdir()
+    (docs / ".subida-abc.parcial").write_bytes(b"medio")
+
+    with serve(index, docs):
+        pass
+
+    assert list(docs.iterdir()) == []
+
+
+def test_two_uploads_of_the_same_name_at_once_keep_one_whole(client, docs):
+    contents = [bytes([letter]) * 100_000 for letter in b"abcdef"]
+
+    with ThreadPoolExecutor(6) as pool:
+        statuses = [r.status_code for r in pool.map(lambda c: put(client, "a.md", c), contents)]
+
+    assert sorted(statuses) == [202, 409, 409, 409, 409, 409]
+    assert (docs / "a.md").read_bytes() == contents[statuses.index(202)]
+    assert sorted(p.name for p in docs.iterdir()) == ["a.md"]
+
+
+@pytest.mark.parametrize("name, content, reason", [
+    ("vacio.md", b"", "No tiene texto"),
+    ("roto.pdf", b"esto no es un PDF", "No se ha podido leer"),
+    ("roto.docx", b"esto no es un Word", "No se ha podido leer"),
+])
+def test_an_unusable_document_says_why_also_after_a_restart(index, docs, name, content, reason):
+    with serve(index, docs) as client:
+        put(client, name, content)
+        found = wait_for(client, name, "error")
+        assert reason in found["motivo"] and str(docs.parent) not in found["motivo"]
+        assert found["fragmentos"] == 0
+
+    with serve(index, docs) as client:
+        assert reason in wait_for(client, name, "error")["motivo"]
+
+
+def test_an_unexpected_failure_while_processing_shows_no_internals(client, monkeypatch):
+    def fail(self, texts):
+        raise KeyError("interno")
+
+    monkeypatch.setattr(Embedder, "embed_passages", fail)
+
+    put(client, "a.md")
+
+    assert "interno" not in wait_for(client, "a.md", "error")["motivo"]
+
+
+def long_document(sections=30):
+    return "".join(f"# Parte {i}\n\nTexto {i}\n\n" for i in range(sections)).encode()
+
+
+def hold_processing(monkeypatch, at):
+    """Detiene el procesado antes de pedir al hilo del índice la primera tarea que cumpla `at`."""
+    reached, release = Event(), Event()
+    on_index = service.Assistant.on_index
+
+    def hold(self, task, *args):
+        if at(self, task, args):
+            reached.set()
+            assert release.wait(10)
+        return on_index(self, task, *args)
+
+    monkeypatch.setattr(service.Assistant, "on_index", hold)
+    return SimpleNamespace(reached=reached, release=release)
+
+
+def second_batch(assistant, task, args):
+    return (task == assistant.embed and args[0][0].startswith("# Parte")
+            and "Parte 0" not in args[0][0])
+
+
+def publishing_the_long_one(assistant, task, args):
+    return getattr(task, "__name__", "") == "_publish" and args[0] == "largo.md"
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """El procesado de un documento largo se detiene antes de su segundo lote."""
+    held = hold_processing(monkeypatch, second_batch)
+    yield held
+    held.release.set()
+
+
+def test_questions_are_answered_between_the_batches_of_a_long_document(client, monkeypatch):
+    put(client, "a.md")
+    wait_for(client, "a.md", "listo")
+    Embedder.batches = []
+    def slow(self, texts):
+        time.sleep(0.2)
+        Embedder.batches.append(list(texts))
+        return [VECTOR for _ in texts]
+
+    monkeypatch.setattr(Embedder, "embed_passages", slow)
+    put(client, "largo.md", long_document(library.BATCH_SIZE * 6))
+    deadline = time.monotonic() + 5
+    while not Embedder.batches:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+    assert found_texts(client)
+    seen = len(Embedder.batches)
+
+    assert seen < 6, "la pregunta ha esperado a todo el documento"
+    wait_for(client, "largo.md", "listo")
+    assert max(len(batch) for batch in Embedder.batches) <= library.BATCH_SIZE
+
+
+def test_states_while_processing(client, held):
+    put(client, "largo.md", long_document())
+    assert held.reached.wait(5)
+    put(client, "b.md")
+
+    states = {name: d["estado"] for name, d in listing(client).items()}
+
+    assert states == {"largo.md": "procesando", "b.md": "pendiente"}
+    held.release.set()
+    wait_for(client, "largo.md", "listo")
+    wait_for(client, "b.md", "listo")
+
+
+@pytest.mark.parametrize("moment", [second_batch, publishing_the_long_one])
+def test_removing_a_document_being_processed_leaves_nothing(index, docs, monkeypatch, moment):
+    held = hold_processing(monkeypatch, moment)
+    with serve(index, docs) as client:
+        put(client, "otro.md")
+        wait_for(client, "otro.md", "listo")
+        put(client, "largo.md", long_document())
+        assert held.reached.wait(5)
+
+        response = client.delete("/api/documentos/largo.md")
+
+        assert response.status_code == 200 and response.json() == {"archivo": "largo.md"}
+        assert not (docs / "largo.md").exists()
+        held.release.set()
+        put(client, "ultimo.md")
+        wait_for(client, "ultimo.md", "listo")  # el anterior ya ha terminado
+        assert sorted(listing(client)) == ["otro.md", "ultimo.md"]
+
+    assert sorted(indexed(client, index)) == ["otro.md", "ultimo.md"]
+
+
+def test_removing_takes_only_that_document_also_from_word_search(client, docs, index):
+    put(client, "a.md", b"# A\n\nrabano")
+    put(client, "b.md", b"# B\n\npepino")
+    wait_for(client, "a.md", "listo")
+    wait_for(client, "b.md", "listo")
+
+    assert client.delete("/api/documentos/a.md").status_code == 200
+
+    assert found_texts(client) == ["# B\n\npepino"]
+    assert lexical_hits(client, "rabano") == []
+    assert [p.name for p in docs.iterdir()] == ["b.md"]
+    assert client.delete("/api/documentos/a.md").status_code == 404
+    assert client.delete("/api/documentos/B.md").status_code == 404
+    assert client.delete("/api/documentos/b.md").status_code == 200  # el último
+    assert listing(client) == {}
+    response = client.post("/api/fragmentos", json={"pregunta": "pepino"})
+    assert response.status_code == 503 and "vacío" in response.json()["error"]
+
+
+def test_the_old_entry_of_a_file_renamed_only_in_case_can_be_removed(client, docs):
+    put(client, "a.md")
+    wait_for(client, "a.md", "listo")
+    (docs / "a.md").rename(docs / "A.md")
+    wait_for(client, "A.md", "listo")
+
+    assert client.delete("/api/documentos/a.md").status_code == 200
+
+    assert (docs / "A.md").exists() and list(listing(client)) == ["A.md"]
+
+
+def test_a_file_deleted_by_hand_is_listed_until_it_is_removed(client, docs):
+    put(client, "a.md")
+    wait_for(client, "a.md", "listo")
+    (docs / "a.md").unlink()
+
+    found = listing(client)["a.md"]
+
+    assert found["estado"] == "error" and found["fragmentos"] == 1
+    assert "ya no está" in found["motivo"]
+    assert client.delete("/api/documentos/a.md").status_code == 200
+    assert listing(client) == {}
+
+
+def embedded(text):
+    return any(text in found for batch in Embedder.batches for found in batch)
+
+
+def test_pending_work_is_finished_after_a_restart(index, docs, held):
+    with serve(index, docs) as client:
+        put(client, "largo.md", long_document())
+        put(client, "b.md")
+        assert held.reached.wait(5)
+        documents = client.app.state.library
+        closing = Thread(target=documents.close)
+        closing.start()
+        deadline = time.monotonic() + 5
+        while not documents._closing:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        held.release.set()
+        closing.join(10)
+        assert not closing.is_alive()
+        assert not embedded("Parte 29") and not embedded("berenjena")
+
+    with serve(index, docs) as client:
+        deadline = time.monotonic() + 10
+        while not (embedded("Parte 29") and embedded("berenjena")):
+            assert time.monotonic() < deadline, "no se ha retomado sin que nadie pregunte"
+            time.sleep(0.02)
+        wait_for(client, "largo.md", "listo")
+        wait_for(client, "b.md", "listo")
+
+
+def test_a_busy_index_keeps_the_file_and_does_not_delete_it(client, docs, index):
+    put(client, "a.md")
+    wait_for(client, "a.md", "listo")
+    client.app.state.assistant.on_index(client.app.state.assistant._close_index)
+    other = VectorStore(persist_dir=str(index))  # la terminal, por ejemplo
+    try:
+        assert client.delete("/api/documentos/a.md").status_code == 503
+        assert (docs / "a.md").exists()
+        assert client.get("/api/documentos").status_code == 503
+        assert put(client, "b.md").status_code == 202
+    finally:
+        other.close()
+
+    wait_for(client, "b.md", "listo")
+
+
+@pytest.mark.parametrize("headers", [
+    {"Origin": "http://atacante.example"}, {"Sec-Fetch-Site": "cross-site"},
+    {"Host": "atacante.example"},
+])
+def test_another_page_cannot_change_the_library(client, docs, headers):
+    put(client, "a.md")
+
+    assert client.put("/api/documentos/b.md", content=b"x", headers=headers).status_code == 403
+    assert client.delete("/api/documentos/a.md", headers=headers).status_code == 403
+    preflight = client.options("/api/documentos/a.md", headers={
+        "Origin": "http://atacante.example", "Access-Control-Request-Method": "PUT"})
+    assert "access-control-allow-origin" not in preflight.headers
+    # Lo único que una página ajena envía sin preguntar antes es un POST (o un GET).
+    assert client.post("/api/documentos/b.md", files={"f": ("b.md", b"x")}).status_code == 415
+    assert [p.name for p in docs.iterdir()] == ["a.md"]
+
+
+def test_other_routes_keep_their_size_limit(client):
+    response = client.post("/api/preguntar", json={"pregunta": "k" * api.MAX_BODY_BYTES})
+
+    assert response.status_code == 413
