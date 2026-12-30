@@ -136,7 +136,7 @@ El sistema admitirá distintos formatos de entrada. Se utilizarán herramientas 
 
 * **Nota de Ingesta:** Se prescinde de Docling, empleando en su lugar adaptadores específicos modulares y de alta compatibilidad (`pymupdf` para PDFs, `python-docx` para Word y `python-pptx` para PowerPoint).
 
-> **Estado:** la ingesta (Fase 1, `src/ingestion/`) y el procesamiento y chunking (Fase 2, `src/processing/`) están implementados. El chunking de código basado en AST utiliza actualmente `tree-sitter-python`, por lo que solo cubre código Python; otros lenguajes se tratarán con el chunker de texto hasta que se añadan sus gramáticas.
+> **Estado:** la ingesta (Fase 1, `src/ingestion/`) y el procesamiento y chunking (Fase 2, `src/processing/`) están implementados. El chunking de código basado en AST utiliza actualmente `tree-sitter-python`, por lo que en la biblioteca solo cubre código Python. El código del proyecto en el que se trabaja, que no se indexa, se trocea además en TypeScript y JavaScript (`tree-sitter-typescript`, cuya gramática TSX cubre JS y JSX; `src/typescript_splitter.py`). El resto de lenguajes se trata como texto.
 >
 > **Actualización (Fase 6.0):** `IngestionPipeline` acepta `base_dir` y calcula `source` (ruta relativa con `/`) y `document_id` (`uuid5` de esa ruta), de modo que no dependen de la ubicación del proyecto; `build_default_pipeline()` (`src/ingestion/factory.py`) registra los lectores. En una colección general, cada fuente debe vivir en su propia subcarpeta para evitar colisiones. El `chunk_id` es un `uuid5` de `document_id` más el índice del chunk, por lo que cambia si se edita el documento o se modifica el chunking.
 
@@ -631,7 +631,7 @@ La aplicación web incluirá una sección para añadir y quitar documentos de la
 - Cada fuente se guarda en su propia subcarpeta bajo la raíz de ingesta, porque `document_id` se deriva de la ruta relativa.
 - La API es el único proceso que abre `VectorStore` (el modo local de Qdrant admite uno), y tras cada alta o baja se llama a `HybridRetriever.refresh()`.
 - La ingesta se ejecuta en segundo plano con estado de progreso: embeber en CPU cuesta unos 40 ms por chunk.
-- Solo se ofrecen las extensiones con lector registrado, y el chunker por AST cubre únicamente Python.
+- Solo se ofrecen las extensiones con lector registrado, y el chunker por AST de la biblioteca cubre únicamente Python.
 - `VectorStore.list_documents()` y `sync_library` (`src/sync.py`) ya cubren el listado y la actualización: los documentos cuyo archivo ya no existe se borran siempre, y `--prune` solo hace falta para borrar lo que tiene el índice cuando la carpeta falta, está vacía o no comparte ningún documento con él (protege de indexar otra carpeta por error).
 
 ## 9. Arquitectura general

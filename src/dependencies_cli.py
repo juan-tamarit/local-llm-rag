@@ -1,11 +1,13 @@
-"""De qué depende un archivo Python del proyecto y quién depende de él, sin usar el modelo."""
+"""De qué depende un archivo del proyecto y quién depende de él, sin usar el modelo."""
 import argparse
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from src.dependencies import DependencyGraph, Imports
-from src.project import read_files, resolve_file
+from src.project import CONFIG_EXTENSIONS, read_files, resolve_file
+from src.typescript_dependencies import TypeScriptGraph
+from src.typescript_splitter import SCRIPT_EXTENSIONS
 
 
 @dataclass
@@ -22,7 +24,7 @@ def main(argv: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="dependencias", description=__doc__)
-    parser.add_argument("archivo", type=Path, help="archivo .py del proyecto")
+    parser.add_argument("archivo", type=Path, help="archivo .py, .ts, .tsx, .js o .jsx del proyecto")
     parser.add_argument("--proyecto", type=Path, default=Path("."), metavar="CARPETA",
                         help="carpeta del proyecto (por defecto, la actual)")
     parser.add_argument("--profundidad", type=int, metavar="N",
@@ -43,15 +45,22 @@ def gather(root: Path, file: Path, depth: int | None = None) -> Report:
     if not root.is_dir():
         raise ValueError(f"No es una carpeta: {root}")
     path = resolve_file(root, file)
-    if path.suffix.lower() != ".py":
-        raise ValueError("solo se siguen las dependencias de archivos .py.")
+    suffix = path.suffix.lower()
+    if suffix != ".py" and suffix not in SCRIPT_EXTENSIONS:
+        raise ValueError("solo se siguen las dependencias de archivos .py, .ts, .tsx, .js y .jsx.")
     name = path.relative_to(root).as_posix()
     notices: list[str] = []
-    graph = DependencyGraph(read_files(root, notices, {".py"}, path), root.name)
+    if suffix == ".py":
+        graph = DependencyGraph(read_files(root, notices, {".py"}, path), root.name)
+    else:
+        files = read_files(root, notices, {*SCRIPT_EXTENSIONS, *CONFIG_EXTENSIONS}, path)
+        graph = TypeScriptGraph(files, root)
     direct = graph.imports(name)
     dependencies, dependents = graph.dependencies(name, depth), graph.dependents(name, depth)
-    notices += [f"{p} no se puede analizar (errores de sintaxis o código demasiado anidado): "
-                "de él solo se siguen los import de una línea."
+    partial = ((" ", "de él solo se siguen los import de una línea.") if suffix == ".py"
+               else (" entero ", "sus dependencias pueden estar incompletas."))
+    notices += [f"{p} no se puede analizar{partial[0]}(errores de sintaxis o código demasiado "
+                f"anidado): {partial[1]}"
                 for p in sorted(graph.broken)]
     notices += [f"{p} tiene import dudosos ({', '.join(names)}): puede depender de más archivos."
                 for p, names in sorted(graph.ambiguous.items()) if p != name]
