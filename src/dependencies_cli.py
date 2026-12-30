@@ -4,14 +4,16 @@ import sys
 from pathlib import Path
 
 from src.dependencies import DependencyGraph
-from src.project import read_files, resolve_file
+from src.project import CONFIG_EXTENSIONS, read_files, resolve_file
+from src.typescript_dependencies import TypeScriptGraph
+from src.typescript_splitter import SCRIPT_EXTENSIONS
 
 
 def main(argv: list[str] | None = None) -> None:
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
     parser = argparse.ArgumentParser(prog="dependencias", description=__doc__)
-    parser.add_argument("archivo", type=Path, help="archivo .py del proyecto")
+    parser.add_argument("archivo", type=Path, help="archivo .py, .ts, .tsx, .js o .jsx del proyecto")
     parser.add_argument("--proyecto", type=Path, default=Path("."), metavar="CARPETA",
                         help="carpeta del proyecto (por defecto, la actual)")
     parser.add_argument("--profundidad", type=int, metavar="N",
@@ -31,11 +33,16 @@ def _show(root: Path, file: Path, depth: int | None) -> None:
     if not root.is_dir():
         sys.exit(f"Error: No es una carpeta: {root}")
     path = resolve_file(root, file)
-    if path.suffix.lower() != ".py":
-        sys.exit("Error: solo se siguen las dependencias de archivos .py.")
+    suffix = path.suffix.lower()
+    if suffix != ".py" and suffix not in SCRIPT_EXTENSIONS:
+        sys.exit("Error: solo se siguen las dependencias de archivos .py, .ts, .tsx, .js y .jsx.")
     name = path.relative_to(root).as_posix()
     notices: list[str] = []
-    graph = DependencyGraph(read_files(root, notices, {".py"}, path), root.name)
+    if suffix == ".py":
+        graph = DependencyGraph(read_files(root, notices, {".py"}, path), root.name)
+    else:
+        files = read_files(root, notices, {*SCRIPT_EXTENSIONS, *CONFIG_EXTENSIONS}, path)
+        graph = TypeScriptGraph(files, root)
     direct = graph.imports(name)
     print(name)
     _print_levels("Depende de", graph.dependencies(name, depth))
@@ -46,8 +53,10 @@ def _show(root: Path, file: Path, depth: int | None) -> None:
                          ("Del proyecto, pero no se leen", direct.unread)):
         if names:
             print(f"{title}: {', '.join(names)}")
+    partial = ("de él solo se siguen los import de una línea." if suffix == ".py"
+               else "sus dependencias pueden estar incompletas.")
     notices += [f"{p} no se puede analizar (errores de sintaxis o código demasiado anidado): "
-                "de él solo se siguen los import de una línea."
+                f"{partial}"
                 for p in sorted(graph.broken)]
     notices += [f"{p} tiene import dudosos ({', '.join(names)}): puede depender de más archivos."
                 for p, names in sorted(graph.ambiguous.items()) if p != name]

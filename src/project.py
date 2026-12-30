@@ -16,6 +16,8 @@ from src.processing.code_splitter import CodeSplitter
 from src.processing.text_splitter import RecursiveTextSplitter
 from src.retrieval.base import RetrievalResult
 from src.retrieval.tokenizer import tokenize
+from src.typescript_dependencies import TypeScriptGraph
+from src.typescript_splitter import SCRIPT_EXTENSIONS, language_of, split
 
 # Dependencias y cachés que se omiten fuera de git (y al actualizar la biblioteca),
 # además de las carpetas ocultas y los entornos de Python.
@@ -23,7 +25,9 @@ IGNORED_DIRS = {"node_modules", "bower_components", "__pycache__", "site-package
 ENVIRONMENT_MARKS = ("pyvenv.cfg", "conda-meta")
 
 # Lo que se busca sin que se pida. Con --archivo vale cualquier archivo de texto.
-SEARCHED_EXTENSIONS = {".py", ".md", ".toml"}
+SEARCHED_EXTENSIONS = {".py", ".md", ".toml", *SCRIPT_EXTENSIONS}
+# Lo que además se lee para seguir los import, sin buscar en ello: tsconfig y package.json.
+CONFIG_EXTENSIONS = {".json"}
 MAX_FILE_BYTES = 300_000
 # Un fragmento mayor no dejaría sitio a los demás en el presupuesto. En bytes, porque fuera del
 # alfabeto latino cada carácter cuesta varios tokens.
@@ -66,7 +70,7 @@ class ProjectRetriever:
         self.manuals = manuals
         # Si no se puede leer, se avisa antes de cargar nada.
         self.file = resolve_file(self.root, file) if file else None
-        self._python: dict[str, str | None] = {}
+        self._files: dict[str, str | None] = {}
         self.requested: str | None = None  # el archivo pedido, si tiene algo que enseñar
         self.notices: list[str] = []  # lo que conviene contar de la última búsqueda
 
@@ -126,12 +130,19 @@ class ProjectRetriever:
                 chunk = result.payload
                 focus.setdefault(chunk["source"], []).append(
                     (chunk["start_line"], chunk["end_line"]))
-        focus = {path: lines for path, lines in focus.items() if path in self._python}
+        python = {p: text for p, text in self._files.items() if p.endswith(".py")}
+        scripts = [p for p in focus if p.lower().endswith(SCRIPT_EXTENSIONS)]
+        focus = {p: lines for p, lines in focus.items() if p in python or p in scripts}
         if not focus:
             return []
-        graph = DependencyGraph(self._python, self.root.name)
+        graphs = []
+        if any(path in python for path in focus):
+            graphs.append(DependencyGraph(python, self.root.name))
+        if scripts:
+            graphs.append(TypeScriptGraph(self._files, self.root))
         definitions, notes = {}, []
         for path, lines in focus.items():
+            graph = next(g for g in graphs if path in g.sources)
             for definition in graph.used_definitions(path, lines):
                 definitions[definition.path, definition.start_line] = definition
             imports = graph.imports(path)
@@ -147,32 +158,42 @@ class ProjectRetriever:
             asked.isdisjoint(tokenize(d.name)), best.isdisjoint(tokenize(d.name))))
         payloads = []
         if notes:  # delante de las firmas: es corta y evita que se invente de dónde sale algo
+            languages = {_language(path) for path in focus}
             payloads.append({"source": f"importaciones de {', '.join(focus)}",
-                             "content": "\n".join(dict.fromkeys(notes)), "content_type": "imports"})
+                             "content": "\n".join(dict.fromkeys(notes)), "content_type": "imports",
+                             "language": languages.pop() if len(languages) == 1 else None})
         for d in ordered[:MAX_SIGNATURES]:
             if signature := d.signature():
                 payloads.append({
                     "source": d.path, "content": signature, "start_line": d.start_line,
                     "end_line": d.end_line, "content_type": "signature", "body": d.body,
+                    "language": _language(d.path),
                     "section": d.name, "signature_without": d.signature})
         self.notices += [f"{path} no se puede analizar (errores de sintaxis o código demasiado "
                          "anidado): sus dependencias pueden estar incompletas."
-                         for path in sorted(graph.broken)]
+                         for graph in graphs for path in sorted(graph.broken)]
         return [RetrievalResult(f"dependency:{i}", 0.0,
-                                {**payload, "chunk_id": f"dependency:{i}", "origin": "project",
-                                 "language": "python"})
+                                {**payload, "chunk_id": f"dependency:{i}", "origin": "project"})
                 for i, payload in enumerate(payloads)]
 
     def _read_chunks(self) -> list[dict]:
         code, prose = CodeSplitter(), RecursiveTextSplitter()
-        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS, self.file)
-        self._python = {source: text for source, text in files.items() if source.endswith(".py")}
+        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS | CONFIG_EXTENSIONS,
+                           self.file)
+        self._files = files
+        asked = self.file.relative_to(self.root).as_posix() if self.file else None
         chunks: dict[str, dict] = {}
         for source, text in files.items():
-            if text is None:
-                continue
             path = Path(source)
-            is_code = path.suffix.lower() == ".py"
+            suffix = path.suffix.lower()
+            searched = source == asked or not (
+                suffix in CONFIG_EXTENSIONS or source.lower().endswith(".min.js"))
+            if text is None or not searched:
+                continue
+            if suffix in SCRIPT_EXTENSIONS:
+                _add(chunks, split(source, text))
+                continue
+            is_code = suffix == ".py"
             document = ExtractedDocument(
                 document_id_from_source(f"project:{source}"), source,
                 "code" if is_code else "documentation", text,
@@ -181,17 +202,26 @@ class ProjectRetriever:
                 pieces = (code if is_code else prose).chunk(document)
             except RecursionError:  # código con expresiones anidadísimas
                 pieces = prose.chunk(document)
-            for chunk in pieces:
-                for payload in _fit(chunk_to_payload(chunk)):
-                    chunks[payload["chunk_id"]] = {**payload, "origin": "project"}
+            _add(chunks, [chunk_to_payload(chunk) for chunk in pieces])
         return list(chunks.values())
+
+
+def _add(chunks: dict[str, dict], payloads: list[dict]) -> None:
+    for whole in payloads:
+        for payload in _fit(whole):
+            chunks[payload["chunk_id"]] = {**payload, "origin": "project"}
+
+
+def _language(path: str) -> str:
+    return "python" if path.endswith(".py") else language_of(path)
 
 
 def read_files(root: Path, notices: list[str], extensions: set[str], file: Path | None = None
                ) -> dict[str, str | None]:
     """Los archivos del proyecto con esas extensiones, más el pedido: ruta relativa -> texto,
     o None si no se puede leer. Es la única puerta por la que se lee el proyecto."""
-    paths = {p for p in _project_files(root, notices) if p.suffix.lower() in extensions}
+    paths = {p for p in _project_files(root, notices) if p.suffix.lower() in extensions
+             and not _is_installed(root, p)}
     if file:
         paths.add(file)
     files: dict[str, str | None] = {}
@@ -204,6 +234,12 @@ def read_files(root: Path, notices: list[str], extensions: set[str], file: Path 
             if path.is_relative_to(root) and path.exists():
                 files.setdefault(path.relative_to(root).as_posix(), None)
     return files
+
+
+def _is_installed(root: Path, path: Path) -> bool:
+    """Dependencias de JavaScript, que no se leen ni aunque git no las ignore."""
+    return (path.suffix.lower() in {*SCRIPT_EXTENSIONS, *CONFIG_EXTENSIONS}
+            and "node_modules" in path.relative_to(root).parts)
 
 
 def resolve_file(root: Path, file: Path) -> Path:
