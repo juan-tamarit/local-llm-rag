@@ -10,6 +10,7 @@ import os
 import shutil
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from pathlib import Path
 
 from src.api.document_names import (EXTENSIONS, MANUALS_FOLDER, DocumentError, is_managed,
@@ -98,41 +99,43 @@ class Library:
 
     def _list(self) -> list[dict]:
         files, unreadable = self._files()
+        stats = _stats(files.values())
         indexed = {d["source"]: d for d in self.assistant.indexed_documents().values()}
-        found = [self._describe(name, path, indexed.get(name)) for name, path in files.items()]
+        found = [self._describe(name, path, stats.get(path), indexed.get(name))
+                 for name, path in files.items()]
         hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable)
-        found += [self._entry(name, "error", document, GONE) for name, document in indexed.items()
+        found += [self._entry(name, "error", None, document, GONE) for name, document in indexed.items()
                   if name not in files and not name.startswith(hidden)]
         return sorted(found, key=lambda entry: entry["archivo"])
 
-    def _describe(self, name: str, path: Path, document: dict | None) -> dict:
+    def _describe(self, name: str, path: Path, stat: os.stat_result | None,
+                  document: dict | None) -> dict:
         """El estado de un documento; si no está al día ni ha fallado, lo encola."""
+        size = stat.st_size if stat else None
         if name in self._pending:
             running = self._pending[name] is self._processing
-            return self._entry(name, "procesando" if running else "pendiente", document)
+            return self._entry(name, "procesando" if running else "pendiente", size, document)
         try:
-            digest = self._hash(name, path)
+            if not stat:
+                raise FileNotFoundError(path)
+            digest = self._hash(name, path, stat)
         except OSError:
-            return self._entry(name, "error", document, NOT_OPENED)
+            return self._entry(name, "error", size, document, NOT_OPENED)
         if is_current(document, {"content_hash": digest, "index_version": self._version}):
-            return self._entry(name, "listo", document)
+            return self._entry(name, "listo", size, document)
         failed_digest, reason = self._errors.get(name, (None, None))
         if failed_digest == digest:
-            return self._entry(name, "error", document, reason)
+            return self._entry(name, "error", size, document, reason)
         self._queue(name)
-        return self._entry(name, "pendiente", document)
+        return self._entry(name, "pendiente", size, document)
 
-    def _entry(self, name: str, state: str, document: dict | None, reason: str | None = None) -> dict:
-        try:
-            size = (self.root / name).stat().st_size
-        except OSError:
-            size = None
+    def _entry(self, name: str, state: str, size: int | None, document: dict | None,
+               reason: str | None = None) -> dict:
         return {"archivo": name, "estado": state, "bytes": size,
                 "fragmentos": document["chunks"] if document else 0,
                 "motivo": reason, "modificable": not is_managed(self.root, name)}
 
-    def _hash(self, name: str, path: Path) -> str:
-        stat = path.stat()
+    def _hash(self, name: str, path: Path, stat: os.stat_result) -> str:
         seen = (stat.st_mtime_ns, stat.st_size)
         if self._hashes.get(name, (None,))[0] != seen:
             self._hashes[name] = seen, hashlib.sha256(path.read_bytes()).hexdigest()
@@ -270,6 +273,17 @@ class Library:
     def _forget(self, name: str, job: object) -> None:
         if not self._stale(name, job):
             del self._pending[name]
+
+
+def _stats(paths) -> dict[Path, os.stat_result]:
+    """De cada carpeta de una vez: en Windows, un `stat` por archivo cuesta mucho más."""
+    found = {}
+    for folder in {path.parent for path in paths}:
+        with suppress(OSError), os.scandir(folder) as entries:
+            for entry in entries:
+                with suppress(OSError):
+                    found[Path(entry.path)] = entry.stat()
+    return found
 
 
 def _managed_message() -> str:

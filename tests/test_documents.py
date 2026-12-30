@@ -519,3 +519,78 @@ def test_other_routes_keep_their_size_limit(client):
     response = client.post("/api/preguntar", json={"pregunta": "k" * api.MAX_BODY_BYTES})
 
     assert response.status_code == 413
+
+
+@pytest.fixture
+def walks(monkeypatch):
+    """Cada vez que se leen del índice todos los documentos."""
+    found = []
+    list_documents = VectorStore.list_documents
+    monkeypatch.setattr(VectorStore, "list_documents",
+                        lambda store: (found.append(1), list_documents(store))[1])
+    return found
+
+
+def fragments_listed(client):
+    return {name: d["fragmentos"] for name, d in listing(client).items() if d["fragmentos"]}
+
+
+def test_the_index_is_walked_once_however_often_it_is_listed(index, docs, walks):
+    with serve(index, docs) as client:
+        put(client, "a.md")
+        put(client, "b.md")
+        wait_for(client, "a.md", "listo")
+        wait_for(client, "b.md", "listo")
+
+    with serve(index, docs) as client:
+        client.app.state.assistant.on_index(lambda: None)  # el arranque ya ha soltado el índice
+        walks.clear()
+        for _ in range(3):
+            assert fragments_listed(client) == {"a.md": 1, "b.md": 1}
+        put(client, "c.md")
+        put(client, "a.md", long_document(3), sustituir="true")
+        wait_for(client, "c.md", "listo")
+        wait_for(client, "a.md", "listo")
+        assert fragments_listed(client) == {"a.md": 3, "b.md": 1, "c.md": 1}
+        assert client.delete("/api/documentos/b.md").status_code == 200
+        listed = fragments_listed(client)
+        assert len(walks) == 1
+
+    assert listed == indexed(client, index) == {"a.md": 3, "c.md": 1}
+
+
+def test_a_write_that_fails_halfway_leaves_the_list_true(index, docs, monkeypatch, walks):
+    add_chunks = VectorStore.add_chunks
+
+    def half(store, chunks, vectors, payload=None):
+        add_chunks(store, chunks[:1], vectors[:1], payload)
+        raise OSError("disco lleno")
+
+    with serve(index, docs) as client:
+        put(client, "a.md")
+        wait_for(client, "a.md", "listo")
+        monkeypatch.setattr(VectorStore, "add_chunks", half)
+        put(client, "a.md", long_document(3), sustituir="true")
+
+        found = wait_for(client, "a.md", "error")
+
+        assert found["fragmentos"] == 0
+
+    assert indexed(client, index) == {}
+
+
+def test_the_list_is_read_again_after_releasing_the_index(client, index, held):
+    put(client, "a.md")
+    wait_for(client, "a.md", "listo")
+    put(client, "largo.md", long_document())  # detiene el procesado mientras se mira
+    assert held.reached.wait(5)
+    assistant = client.app.state.assistant
+    assistant.on_index(assistant._close_index)
+    other = VectorStore(persist_dir=str(index))
+    try:
+        for document_id in list(other.list_documents()):
+            other.delete_by_document(document_id)
+    finally:
+        other.close()
+
+    assert listing(client)["a.md"]["fragmentos"] == 0

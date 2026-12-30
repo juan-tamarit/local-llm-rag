@@ -34,6 +34,8 @@ class Assistant:
         self._store = None
         self._manuals = None
         self._words_outdated = False  # la búsqueda por palabras no ve aún los últimos cambios
+        # Lo indexado, para no recorrer el índice en cada consulta; None hasta leerlo.
+        self._documents: dict | None = None
         # ponytail: se genera de una respuesta en una; dos modelos a la vez no caben en la gráfica.
         self._queue: deque = deque()  # por orden de llegada; responde la primera
         self._turn = Condition()
@@ -54,25 +56,39 @@ class Assistant:
     # Estas, hasta `fragments`, solo desde una tarea de ese hilo.
 
     def indexed_documents(self) -> dict:
-        try:
-            return self._open_store().list_documents()
-        except NoManualsError:
-            return {}
+        """Como `VectorStore.list_documents()`, sin modificarlo: es la relación que se guarda."""
+        if self._documents is None:
+            try:
+                self._documents = self._open_store().list_documents()
+            except NoManualsError:
+                return {}
+        return self._documents
 
     def embed(self, texts: list[str]) -> list:
         return self._load_manuals().embedder.embed_passages(texts)
 
-    def replace_document(self, document_id: str, chunks: list, vectors: list, payload: dict) -> None:
-        """Cambia de una vez los fragmentos de un documento; crea el índice si no lo hay."""
+    def replace_document(self, document_id: str, chunks: list = (), vectors: list = (),
+                         payload: dict | None = None) -> None:
+        """Cambia de una vez los fragmentos de un documento; sin ellos, lo quita.
+
+        Es lo único que escribe en el índice, y crea el que falte.
+        """
         store = self._open_store(create=True)
+        # Se olvida antes de escribir: si algo falla a medias, se vuelve a leer del índice.
+        documents, self._documents = self._documents, None
+        self._words_outdated = True
         store.delete_by_document(document_id)
         if chunks:
             store.add_chunks(chunks, vectors, payload)
-        self._words_outdated = True
+        if documents is None:
+            return
+        documents.pop(document_id, None)
+        if chunks:
+            documents[document_id] = {"source": chunks[0].source, "chunks": len(chunks), **payload}
+        self._documents = documents
 
     def remove_document(self, document_id: str) -> None:
-        self._open_store().delete_by_document(document_id)
-        self._words_outdated = True
+        self.replace_document(document_id)
 
     def close_unused_index(self) -> None:
         if not self._manuals:
@@ -190,7 +206,7 @@ class Assistant:
     def _close_index(self) -> None:
         if self._store:
             self._store.close()
-            self._store = self._manuals = None
+            self._store = self._manuals = self._documents = None
 
     def _load_generator(self):
         """El generador de la configuración actual; solo se carga de nuevo si cambia."""
