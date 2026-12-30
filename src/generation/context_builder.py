@@ -28,7 +28,11 @@ def sanitize(text: str) -> str:
     return _DELIMITERS.sub(lambda m: m.group(0)[0] + "\u200b" + m.group(0)[1:], text)
 
 def format_chunk(ref: str, payload: dict) -> str:
-    lines = [f"[DOCUMENT {ref}]", f"Source: {payload.get('source', '')}"]
+    # El nombre de un archivo del proyecto también es dato ajeno.
+    source = sanitize(payload.get("source", ""))
+    lines = [f"[DOCUMENT {ref}]", f"Source: {source}"]
+    if payload.get("origin") == "project":
+        lines.append("Origin: current code of the user's project")
     ctype = payload.get("content_type")
     if ctype:
         lines.append(f"Type: {ctype}")
@@ -46,6 +50,31 @@ def format_chunk(ref: str, payload: dict) -> str:
     return "\n".join(lines)
 
 
+def _cut(payload: dict, length: int) -> dict:
+    """El payload con solo los primeros `length` caracteres, y sus líneas al día."""
+    content = payload.get("content", "")[:length]
+    start = payload.get("start_line")
+    end = None if start is None else start + content.rstrip("\n").count("\n")
+    return {**payload, "content": content, "end_line": end}
+
+
+def _trim(ref: str, payload: dict, count_tokens: Callable[[str], int], max_tokens: int
+          ) -> dict | None:
+    """La parte del principio que cabe, acabada en línea entera si se puede; None si nada cabe."""
+    content = payload.get("content", "")
+    low, high = 0, len(content)
+    while low < high:
+        middle = (low + high + 1) // 2
+        if count_tokens(format_chunk(ref, _cut(payload, middle))) <= max_tokens:
+            low = middle
+        else:
+            high = middle - 1
+    line_end = content.rfind("\n", 0, low)
+    if line_end > 0:
+        low = line_end
+    return _cut(payload, low) if content[:low].strip() else None
+
+
 def build_context(
     results: list[RetrievalResult],
     count_tokens: Callable[[str], int],
@@ -53,22 +82,31 @@ def build_context(
     max_chunks: int = 5,
 ) -> list[ContextChunk]:
     """Selecciona fragmentos en orden RRF dentro del presupuesto.
-    Si un fragmento no cabe, se descarta y se prueba con el siguiente."""
+    Si un fragmento no cabe, se descarta y se prueba con el siguiente; del archivo que se ha
+    pedido (`requested`), el primero entra recortado."""
     selected: list[ContextChunk] = []
     used = 0
     for r in results:
         if len(selected) >= max_chunks:
             break
         ref = f"S{len(selected) + 1}"
-        text = format_chunk(ref, r.payload)
+        payload = r.payload
+        text = format_chunk(ref, payload)
         n = count_tokens(text)
         if used + n > max_tokens:
-            continue
+            if selected or not payload.get("requested"):
+                continue
+            payload = _trim(ref, payload, count_tokens, max_tokens)
+            if not payload:
+                continue
+            text = format_chunk(ref, payload)
+            n = count_tokens(text)
         selected.append(ContextChunk(
             ref=ref, chunk_id=r.chunk_id, text=text, tokens=n,
-            source=r.payload.get("source", ""),
-            start_line=r.payload.get("start_line"),
-            end_line=r.payload.get("end_line"),
+            source=payload.get("source", ""),
+            start_line=payload.get("start_line"),
+            end_line=payload.get("end_line"),
+            origin=payload.get("origin", "manual"),
         ))
         used += n
     return selected

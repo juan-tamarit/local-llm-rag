@@ -28,6 +28,7 @@ def build_result(answer: str, context_chunks: list[ContextChunk]) -> GenerationR
             "source": by_ref[r].source,
             "start_line": by_ref[r].start_line,
             "end_line": by_ref[r].end_line,
+            "origin": by_ref[r].origin,
         }
         for r in valid
     ]

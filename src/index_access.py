@@ -12,6 +12,10 @@ class IndexUnavailableError(RuntimeError):
     """El mensaje dice qué le pasa al índice y qué hacer."""
 
 
+class NoManualsError(IndexUnavailableError):
+    """No hay índice o está vacío: todavía no se ha indexado nada."""
+
+
 def open_index(index_dir: Path = DEFAULT_INDEX_DIR) -> VectorStore:
     """El índice abierto y con contenido; quien lo recibe debe cerrarlo."""
     how_to_index = (f"Copia tus documentos en {ROOT / 'data' / 'documents'} y, desde {ROOT}, "
@@ -20,7 +24,7 @@ def open_index(index_dir: Path = DEFAULT_INDEX_DIR) -> VectorStore:
         how_to_index += f' --index-dir "{index_dir.resolve()}"'
     # Se comprueba antes porque VectorStore crea el índice que no encuentra.
     if not (index_dir / "meta.json").is_file():
-        raise IndexUnavailableError(f"No hay índice en {index_dir}. {how_to_index}")
+        raise NoManualsError(f"No hay índice en {index_dir}. {how_to_index}")
     try:
         store = VectorStore(persist_dir=str(index_dir))
         try:
@@ -48,5 +52,5 @@ def open_index(index_dir: Path = DEFAULT_INDEX_DIR) -> VectorStore:
         ) from exc
     if not chunks:
         store.close()
-        raise IndexUnavailableError(f"El índice de {index_dir} está vacío. {how_to_index}")
+        raise NoManualsError(f"El índice de {index_dir} está vacío. {how_to_index}")
     return store

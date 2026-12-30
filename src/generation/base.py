@@ -27,6 +27,7 @@ class ContextChunk:
     source: str
     start_line: int | None = None
     end_line: int | None = None
+    origin: str = "manual"    # "manual" o "project"
 
 
 @dataclass
