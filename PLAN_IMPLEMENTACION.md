@@ -229,7 +229,7 @@ Decisión de arquitectura definitiva:
   - `answerable` toma tres valores (`yes`, `partial`, `no`) y no es un booleano, para cubrir las tres situaciones de §11.4 de `TECH_STACK.md`.
   - nDCG con ganancia `2^grado - 1`. Precision@K divide siempre por K, para que un buscador que devuelve menos de K resultados (BM25 descarta los de puntuación 0) no salga favorecido. Las consultas sin fragmentos relevantes devuelven `None` y se excluyen de las medias, que informan de cuántas consultas cuentan.
   - El runner exige `limit >= 20` y recibe el retriever ya construido, de modo que se prueba con uno simulado.
-  - Alcance de la v1 del producto: una colección general (manuales de lenguajes y buenas prácticas, más el código del proyecto en el que se trabaje, que se lee en directo y no se indexa: `src/project.py`, #7; en Python se siguen sus `import` para añadir las firmas de lo que usa: `src/dependencies.py`, #8). Los documentos por proyecto quedan para la v2; los proyectos solo organizan conversaciones y fijan el modo.
+  - Alcance de la v1 del producto: una colección general (manuales de lenguajes y buenas prácticas, más el código del proyecto en el que se trabaje, que se lee en directo y no se indexa: `src/project.py`, #7; en Python se siguen sus `import` para añadir las firmas de lo que usa: `src/dependencies.py`, #8; en TypeScript y JavaScript, lo mismo: `src/typescript_dependencies.py`, #9). Los documentos por proyecto quedan para la v2; los proyectos solo organizan conversaciones y fijan el modo.
 * **Línea base provisional** (`eval_20261129_174700_baseline`, dataset `1.0-draft`, 32 consultas con fragmentos relevantes). Los grados del dataset están sin revisar y la muestra es pequeña, por lo que las diferencias entre modos no son concluyentes:
   - Semántico: Recall@20 0,847, MRR@20 0,855, nDCG@5 0,594, Precision@5 0,400.
   - Léxico: Recall@20 0,814, MRR@20 0,726, nDCG@5 0,520, Precision@5 0,375.
@@ -275,7 +275,7 @@ Decisión de arquitectura definitiva:
 * Flujos de metodologías ágiles (user stories) y enfoque de programación orientada a modelos: flujos de varios pasos (analizar, descomponer, generar, validar, iterar) con estado, ramas y reintentos.
 * Valorar LangGraph, y LangChain si aporta algo, para esos flujos. Los pasos de `src/generation/` son funciones separadas y podrían envolverse como nodos de un grafo sin reescribirse. Aplazado, no descartado.
 * Documentos por proyecto (v2): etiqueta de proyecto en el payload y filtro en la recuperación; el asistente podría consultar el código del proyecto activo. En la v1 el código del proyecto de trabajo no se indexa: se lee en cada pregunta (`preguntar --proyecto`).
-* Más gramáticas de Tree-sitter: el chunker por AST solo cubre Python, y el resto del código se trata como texto.
+* Más gramáticas de Tree-sitter: en la biblioteca el chunker por AST solo cubre Python; en el proyecto de trabajo, también TypeScript y JavaScript. El resto del código se trata como texto.
 * Si la colección crece (bibliotecas de manuales), valorar Qdrant como servidor local; el límite práctico del modo local no se ha medido.
 
 ---
