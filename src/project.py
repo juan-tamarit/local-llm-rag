@@ -133,7 +133,7 @@ class ProjectRetriever:
         definitions, notes = {}, []
         for path, lines in focus.items():
             for definition in graph.used_definitions(path, lines):
-                definitions[definition.path, definition.name] = definition
+                definitions[definition.path, definition.start_line] = definition
             imports = graph.imports(path)
             notes += [f"{title}: {', '.join(names)}" for title, names in (
                 ("Not in the project (external or not found)", imports.external),

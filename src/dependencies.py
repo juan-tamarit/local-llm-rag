@@ -6,6 +6,7 @@ ni se enseña una firma ni se dice que no existe.
 """
 import ast
 import copy
+import os
 import re
 import sys
 import warnings
@@ -43,6 +44,7 @@ class Symbol(NamedTuple):
 
 
 UNKNOWN = Symbol("unknown")
+HIDDEN = Symbol("hidden")  # nada de lo que se ve lo liga, pero puede existir
 MISSING = Symbol("missing")
 
 
@@ -53,19 +55,37 @@ class Target(NamedTuple):
     internal: bool = False
 
 
+AMBIGUOUS = Target(None, "")  # puede ser más de una cosa: no se dice nada de él
+
+
+class Binding(NamedTuple):
+    """Lo que liga una sentencia. `source`: el `Symbol` de un nombre o, en un `import *`, el
+    archivo del que trae (None: no se sabe). `sure`: se ejecuta seguro."""
+    position: int
+    source: Symbol | str | None
+    sure: bool
+
+
 @dataclass
 class Names:
     """Los nombres de un módulo o de un bloque: el último que los define y en qué posición."""
-    names: dict[str, tuple[int, Symbol]] = field(default_factory=dict)
-    stars: list[tuple[int, str | None]] = field(default_factory=list)  # None: no se sabe qué trae
+    names: dict[str, Binding] = field(default_factory=dict)
+    stars: list[Binding] = field(default_factory=list)
     opaque: bool = False  # puede tener nombres que no se ven en el texto
     position: int = 0
 
     def bind(self, name: str, symbol: Symbol, conditional: bool = False) -> None:
         previous = self.names.get(name)
-        if conditional and previous and previous[1] != symbol:
+        # Sigue siendo seguro que existe si ya lo era y ningún `import *` lo ha podido cambiar.
+        sure = not conditional or bool(
+            previous and previous.sure
+            and not (self.stars and self.stars[-1].position > previous.position))
+        if conditional and previous and previous.source != symbol:
             symbol = UNKNOWN
-        self.names[name] = (self.position, symbol)
+        self.names[name] = Binding(self.position, symbol, sure)
+
+    def star(self, source: str | None, conditional: bool) -> None:
+        self.stars.append(Binding(self.position, source, not conditional))
 
 
 @dataclass
@@ -115,6 +135,7 @@ class DependencyGraph:
         self._tables: dict[str, Names | None] = {}
         self._public: dict[str, set[str] | None] = {}
         self._found: dict[tuple[str, str], Symbol | None] = {}
+        self._lines: dict[str, list[str]] = {}
         # Módulo ("tienda/precios") -> archivo; None en las carpetas sin __init__.py.
         self._modules: dict[str, str | None] = {}
         for path in sorted(sources):
@@ -158,7 +179,8 @@ class DependencyGraph:
                     if symbol == MISSING:
                         found.unresolved.append(f"{alias.name} (no está definido en {file})")
                 elif node.level:
-                    found.unresolved.append(target.label + alias.name)
+                    dot = "" if target.label.endswith(".") else "."
+                    found.unresolved.append(target.label + dot + alias.name)
                 else:
                     found.external.append(target.label.split(".")[0])
         for values in (found.files, found.external, found.unresolved, found.unread):
@@ -182,7 +204,7 @@ class DependencyGraph:
         """Lo definido en otros archivos que usa el código de `path` (o solo esas líneas),
         en el orden en que aparece."""
         references, attributes = self._references(path, lines)
-        found: dict[tuple[str, str], Definition] = {}
+        found: dict[tuple[str, ast.stmt], Definition] = {}
         for reference, local in references:
             first, *rest = reference.split(".")
             symbol = self._follow(local or self._find(path, first), rest)
@@ -204,29 +226,53 @@ class DependencyGraph:
             return Target(module if known else None, label, internal=True)
         if parts[0] in sys.builtin_module_names:
             return Target(None, label)
-        # Como Python: la carpeta del archivo y las de encima, la raíz y `src`; nunca una
-        # carpeta de dentro de un paquete.
+        # Python busca en la carpeta desde la que se ejecuta (la del archivo o la que contiene
+        # su paquete), en la raíz y en `src`; las de más arriba, solo según cómo se ejecute.
         own = ["/".join(folders[:depth]) for depth in range(len(folders), 0, -1)]
-        bases = [b for b in own if not self._in_package(b)]
+        outside_packages = [b for b in own if not self._in_package(b)]
+        near, above = outside_packages[:1], outside_packages[1:]
         stdlib = parts[0] in sys.stdlib_module_names
-        if not (stdlib and "" in self._packages):
-            bases.append("")
-        bases += [b for b in self._source_folders if not self._in_package(b)]
+        roots = [] if stdlib and "" in self._packages else [""]
+        sources = [b for b in self._source_folders if not self._in_package(b)]
+
+        def search(holds) -> list[str]:
+            """Las carpetas donde se encontraría; más de una si no se sabe cuál."""
+            found = [base for base in near + roots if holds(base)][:1]
+            if found:
+                return found
+            found = [base for base in sources if holds(base)]
+            shared = {base: len(os.path.commonprefix([base.split("/")[:-1], folders]))
+                      for base in found}
+            return [base for base in found if shared[base] == max(shared.values())]
+
         module = "/".join(parts)
         # Un módulo o paquete normal gana a una carpeta sin __init__.py esté donde esté.
-        for base in bases:
-            if self._modules.get(_join(base, parts[0])):
-                full = _join(base, module)
-                return (Target(full, label) if full in self._modules
-                        else Target(None, label, internal=True))
+        def is_real(base: str) -> bool:
+            return bool(self._modules.get(_join(base, parts[0])))
+
+        bases = search(is_real)
+        if stdlib:
+            if bases and bases != [""]:  # la biblioteca estándar o el archivo del proyecto
+                return AMBIGUOUS
+        elif len(bases) > 1 or (any(map(is_real, above)) and not any(map(is_real, near))):
+            return AMBIGUOUS
+        if bases:
+            full = _join(bases[0], module)
+            return (Target(full, label) if full in self._modules
+                    else Target(None, label, internal=True))
         if parts[0] == self.root_name and "" in self._packages:  # la carpeta es el propio paquete
             rest = "/".join(parts[1:])
             known = not rest or rest in self._modules
             return Target(rest if known else None, label, internal=True)
         if not stdlib:
-            for base in bases:
-                if _join(base, module) in self._modules:
-                    return Target(_join(base, module), label)
+            def is_folder(base: str) -> bool:
+                return _join(base, module) in self._modules
+
+            bases = search(is_folder)
+            if len(bases) == 1:
+                return Target(_join(bases[0], module), label)
+            if bases or any(map(is_folder, above)):
+                return AMBIGUOUS
         return Target(None, label)
 
     def _in_package(self, folder: str) -> bool:
@@ -234,6 +280,8 @@ class DependencyGraph:
         return any("/".join(parts[:depth]) in self._packages for depth in range(1, len(parts) + 1))
 
     def _add_missing(self, found: Imports, target: Target) -> None:
+        if target == AMBIGUOUS:
+            return
         if target.internal:
             found.unresolved.append(target.label)
         else:
@@ -262,45 +310,65 @@ class DependencyGraph:
             seen.add((module, name))
             path = self._modules.get(module)
             symbol = self._find(path, name) if path else None
-            if symbol is None:
-                return fallback or MISSING
+            if symbol is None or symbol == HIDDEN:
+                every_module_has_it = name.startswith("__") and name.endswith("__")
+                return fallback or symbol or (UNKNOWN if every_module_has_it else MISSING)
             if symbol.kind != "import":
                 return symbol
             module, name = symbol.module, symbol.name
 
     def _find(self, path: str, name: str) -> Symbol | None:
-        """Lo que liga `name` en el archivo, contando sus `import *`; None si nada lo hace."""
+        """Lo que liga `name` en el archivo, contando sus `import *`; None si nada puede."""
         if (path, name) not in self._found:
             self._found[path, name] = self._search(path, name)
         return self._found[path, name]
 
     def _search(self, path: str, name: str) -> Symbol | None:
-        pending: list[str | Symbol] = [path]  # lo último gana: se mira primero
-        visited, opaque = set(), False
+        """Reúne lo que puede ser el nombre, de lo último que lo liga hacia atrás, hasta algo
+        que se ejecute seguro."""
+        pending: list[tuple[str | Symbol, bool]] = [(path, True)]  # lo último se mira primero
+        visited, candidates = set(), []
         while pending:
-            item = pending.pop()
+            item, sure = pending.pop()
             if isinstance(item, Symbol):
-                return item
+                candidates.append(item)
+                if sure:
+                    break
+                continue
             if item in visited:
                 continue
             visited.add(item)
             table = self._table(item)
+            if table is None or table.opaque:
+                pending.append((HIDDEN, False))
             if table is None:
-                opaque = True
                 continue
-            opaque |= table.opaque
-            own = table.names.get(name)
-            if own:
-                pending.append(own[1])
-            for position, source in table.stars:
-                if own and position < own[0]:
+            own = [table.names[name]] if name in table.names else []
+            for binding in sorted(table.stars + own, key=lambda b: b.position):
+                source, certain = binding.source, sure and binding.sure
+                if isinstance(source, Symbol):
+                    pending.append((source, certain))
                     continue
                 public = None if source is None else self._exports(source, name)
                 if public is None:
-                    pending.append(UNKNOWN)
+                    pending.append((HIDDEN, False))
                 elif public:
-                    pending.append(source)
-        return UNKNOWN if opaque else None
+                    pending += self._star_submodule(source, name, certain)
+                    pending.append((source, certain))
+        if not candidates:
+            return None
+        return candidates[0] if all(c == candidates[0] for c in candidates) else UNKNOWN
+
+    def _star_submodule(self, path: str, name: str, sure: bool) -> list[tuple[Symbol, bool]]:
+        """El submódulo que `import *` de un paquete puede traer aunque este no lo nombre: lo
+        trae seguro si está en `__all__`; si no, solo si ya estaba cargado."""
+        folders = path.split("/")
+        submodule = "/".join([*folders[:-1], name])
+        if folders[-1] != "__init__.py" or submodule not in self._modules:
+            return []
+        if name in (self._public[path] or ()):
+            return [(Symbol("module", module=submodule), sure)]
+        return [(HIDDEN, False)]
 
     def _exports(self, path: str, name: str) -> bool | None:
         """Si `from archivo import *` trae ese nombre; None si no se puede saber."""
@@ -367,9 +435,9 @@ class DependencyGraph:
                 target = self._resolve(path, node.module or "", node.level)
                 for alias in node.names:
                     if alias.name == "*":
-                        source = (None if conditional or target.module is None
+                        source = (None if target.module is None
                                   else self._modules.get(target.module))
-                        table.stars.append((table.position, source))
+                        table.star(source, conditional)
                     else:
                         symbol = (UNKNOWN if target.module is None else
                                   Symbol("import", module=target.module, name=alias.name))
@@ -379,6 +447,11 @@ class DependencyGraph:
                 isinstance(node, ast.AnnAssign) and node.value)
             assigned = set(_assigned_names(node)) if assigns else set()
             for name in _bound_names(node):
+                previous = table.names.get(name)
+                optional = conditional and previous and previous.source.kind == "import"
+                if (optional and name in assigned and isinstance(node.value, ast.Constant)
+                        and node.value.value is None):
+                    continue  # la alternativa `f = None` de un import opcional
                 symbol = (Symbol("definition", path, name=name, node=node)
                           if name in assigned else UNKNOWN)
                 table.bind(name, symbol, conditional)
@@ -446,9 +519,12 @@ class DependencyGraph:
             for argument in arguments:
                 local.bind(argument.arg, UNKNOWN)
             for child in ast.walk(node):
-                if isinstance(child, (ast.Global, ast.Nonlocal)):
+                if isinstance(child, ast.Nonlocal):  # una función de dentro puede reasignarlo
                     for name in child.names:
-                        local.names.pop(name, None)
+                        if name in local.names:
+                            local.bind(name, UNKNOWN)
+            for name in _declared_outside(body):
+                local.names.pop(name, None)
             outside = [*node.args.defaults, *filter(None, node.args.kw_defaults),
                        *getattr(node, "decorator_list", [])]
             for annotation in [a.annotation for a in arguments] + [getattr(node, "returns", None)]:
@@ -476,10 +552,12 @@ class DependencyGraph:
         while pending:
             symbol, wanted = pending.pop()
             path, node = symbol.path, symbol.node
-            key = path, symbol.name
+            key = path, node  # `A, B = ...` es una sola sentencia
             if key in found:
                 continue
-            text = self.sources[path].replace("\r\n", "\n").split("\n")
+            if path not in self._lines:
+                self._lines[path] = self.sources[path].replace("\r\n", "\n").split("\n")
+            text = self._lines[path]
             start = _first_line(node)
             body = "\n".join(text[start - 1:node.end_lineno]).rstrip()
             found[key] = Definition(path, symbol.name, start, node.end_lineno, body, node,
@@ -557,12 +635,26 @@ def _local_meaning(scopes: tuple, name: str) -> tuple[bool, Symbol | None]:
         if kind == "class" and index != len(scopes) - 1:
             continue  # lo de una clase no se ve desde sus métodos
         if name in table.names:
-            symbol = table.names[name][1]
+            _, symbol, sure = table.names[name]
+            if kind == "class" and not sure:
+                return True, None  # según se ejecute, es el de la clase o el del módulo
             imported = symbol.kind in ("import", "module")
             return not imported, symbol if imported else None
         if table.stars:
             return True, None
     return False, None
+
+
+def _declared_outside(body: list) -> set[str]:
+    """Los `global` y `nonlocal` de una función, sin los de las funciones y clases de dentro."""
+    names, pending = set(), list(body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            names.update(node.names)
+        elif not isinstance(node, (*_DEFINITIONS, ast.expr)):
+            pending += ast.iter_child_nodes(node)
+    return names
 
 
 def _walk_expressions(node: ast.AST):
@@ -580,7 +672,7 @@ def _bound_names(node: ast.AST) -> list[str]:
     """Todos los nombres que liga la sentencia: asignación, `for`, `with`, `:=`, `match`…"""
     names = []
     for child in _walk_expressions(node):
-        if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+        if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
             names.append(child.id)
         elif isinstance(child, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and child.name:
             names.append(child.name)

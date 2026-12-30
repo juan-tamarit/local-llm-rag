@@ -7,6 +7,7 @@ import pytest
 from src import dependencies_cli
 from src.dependencies import DependencyGraph
 from src.generation.context_builder import build_context
+from src.generation.prompt_builder import GenerationConfig, build_prompt
 from src.project import ProjectRetriever, read_files
 
 PRICES = '''"""Precios."""
@@ -269,7 +270,7 @@ def test_command_explains_what_it_cannot_read(shop, args, message):
 
 def signatures(files, path="main.py", lines=None):
     found = tree(files).used_definitions(path, lines)
-    return [(d.path, d.signature() if callable(d.signature) else d.signature) for d in found]
+    return [(d.path, d.signature()) for d in found]
 
 
 @pytest.mark.parametrize("folder", ["", "src/"], ids=["raíz", "src"])
@@ -477,3 +478,175 @@ def test_asked_name_goes_first_and_the_folder_name_resolves(tmp_path):
     found = [r.payload["section"] for r in results
              if r.payload.get("content_type") == "signature"]
     assert found == ["segundo", "primero"]
+
+
+def assert_silent(files, path):
+    """Ni firma, ni «no existe», ni fuera del proyecto."""
+    found = tree(files).imports(path)
+    assert signatures(files, path) == []
+    assert not found.unresolved and not found.external and not found.files
+
+
+SERVICES = {"a/src/config.py": "def leer(a): pass\n",
+            "b/src/config.py": "def leer(b): pass\ndef solo_b(): pass\n"}
+
+
+@pytest.mark.parametrize("statement", ["from config import leer, solo_b", "import config",
+                                       "from config import *"])
+def test_the_nearest_src_folder_wins(statement):
+    call = "config.leer()" if statement == "import config" else "leer()"
+    files = {**SERVICES, "b/tests/test_c.py": f"{statement}\n{call}\n"}
+
+    assert [path for path, _ in signatures(files, "b/tests/test_c.py")] == ["b/src/config.py"]
+    found = tree(files).imports("b/tests/test_c.py")
+    assert found.files == ["b/src/config.py"] and not found.unresolved
+
+
+@pytest.mark.parametrize("extra", [{}, {"a/src/util/x.py": "", "b/src/util/x.py": ""}],
+                         ids=["módulos", "carpetas sin __init__"])
+def test_two_src_folders_at_the_same_distance_are_not_guessed(extra):
+    statement = "from util import x\nx()" if extra else "from config import leer\nleer()"
+
+    assert_silent({**SERVICES, **extra, "tests/test_c.py": statement}, "tests/test_c.py")
+
+
+@pytest.mark.parametrize("files, statement", [
+    ({"app/logging.py": "", "app/api/rutas.py": None}, "from logging import getLogger"),
+    ({"app/redis.py": "", "app/api/rutas.py": None}, "from redis import Redis"),
+    ({"app/redis/x.py": "", "app/api/rutas.py": None}, "from redis import Redis"),
+], ids=["estándar", "biblioteca", "carpeta"])
+def test_a_file_in_a_folder_above_does_not_hide_a_library(files, statement):
+    name = statement.split()[1]
+    files = {**files, "app/api/rutas.py": f"{statement}\n{statement.split()[-1]}()\n"}
+
+    found = tree(files).imports("app/api/rutas.py")
+
+    assert signatures(files, "app/api/rutas.py") == []
+    assert not found.unresolved and not found.files
+    assert found.external in ([], [name])
+
+
+def test_a_file_above_is_not_certain_even_if_the_root_has_another():
+    assert_silent({"config.py": "def leer(a): pass\n", "app/config.py": "def leer(b): pass\n",
+                   "app/api/rutas.py": "from config import leer\nleer()\n"}, "app/api/rutas.py")
+
+
+@pytest.mark.parametrize("folder", ["app/", "src/"])
+def test_a_file_next_to_the_code_with_a_stdlib_name_is_not_certain(folder):
+    assert_silent({f"{folder}logging.py": "def getLogger(): pass\n",
+                   f"{folder}rutas.py": "from logging import getLogger\ngetLogger()\n"},
+                  f"{folder}rutas.py")
+
+
+@pytest.mark.parametrize("init", [
+    "def __getattr__(name): pass\n", "globals()['otra'] = 1\n", "def roto(:\n",
+    "from externo import *\n", "__all__ = ['precios']\n", "",
+], ids=["__getattr__", "globals", "sintaxis", "estrella externa", "__all__", "vacío"])
+@pytest.mark.parametrize("statement", [
+    "from pkg import precios", "from pkg import *", "from api import precios",
+], ids=["directo", "estrella", "por otra estrella"])
+def test_submodules_that_exist_are_not_lost(init, statement):
+    files = {"pkg/__init__.py": init, "pkg/precios.py": "def calcular(): pass\n",
+             "api.py": "from pkg import *\n",
+             "main.py": f"{statement}\nprecios.calcular()\n"}
+
+    found = tree(files).imports("main.py")
+
+    assert not found.unresolved
+    direct = statement == "from pkg import precios"
+    if direct or "__all__" in init and statement == "from pkg import *":
+        assert [path for path, _ in signatures(files)] == ["pkg/precios.py"]
+    if direct:
+        assert "pkg/precios.py" in found.files
+
+
+F = {"a.py": "def f(a): pass\n", "b.py": "def f(b): pass\n", "vacio.py": ""}
+AFTER = "try:\n    from {0} import *\nexcept ImportError:\n    from b import f\n"
+
+
+@pytest.mark.parametrize("files, shown", [
+    ({"main.py": "from a import f\ndef g():\n    f = 0\n    def h():\n        nonlocal f\n"
+                 "        f()\n    f()\n"}, []),
+    ({"main.py": "def g():\n    from a import f\n    def h():\n        nonlocal f\n"
+                 "        f = otra\n    f()\n"}, []),
+    ({"main.py": "from a import f\ndef g():\n    def h():\n        global f\n    f = 0\n"
+                 "    f()\n"}, []),
+    ({"main.py": "from a import f\ndef g():\n    global f\n    if x:\n        from b import f\n"
+                 "    f()\n"}, []),
+    ({"main.py": AFTER.format("a") + "f()\n"}, []),
+    ({"main.py": AFTER.format("externo") + "f()\n"}, []),
+    ({"main.py": AFTER.format("vacio") + "f()\n"}, ["def f(b):"]),
+    ({"main.py": "from a import f\nfrom c import *\nf()\n",
+      "c.py": "if x:\n    def f(c): pass\n"}, []),
+    ({"main.py": "from a import f\nif x:\n    from b import *\nf()\n"}, []),
+    ({"main.py": "from a import f\nif x:\n    from vacio import *\nf()\n"}, ["def f(a):"]),
+    ({"main.py": "if x:\n    from b import f\nfrom a import *\nif y:\n    from b import f\n"
+                 "f()\n"}, []),
+    ({"main.py": "from a import *\nfrom grande import *\nf()\n", "grande.py": None}, []),
+    ({"main.py": "from a import *\nfrom dyn import *\nf()\n", "dyn.py": "globals().update(x)\n"},
+     []),
+    ({"main.py": "from grande import *\nfrom a import *\nf()\n", "grande.py": None},
+     ["def f(a):"]),
+    ({"main.py": "class C:\n    if x:\n        from a import f\n    g = f()\n"
+                 "from b import f\n"}, []),
+    ({"main.py": "from a import f\ndel f\nf()\n"}, []),
+    ({"main.py": "try:\n    from a import f\nexcept ImportError:\n    f = None\nf()\n"},
+     ["def f(a):"]),
+    ({"main.py": "from m import f\nf()\n",
+      "m.py": "try:\n    from a import f\nexcept ImportError:\n    f = None\n"}, ["def f(a):"]),
+], ids=["nonlocal", "nonlocal que reasigna", "global de otra función", "global con import condicional",
+        "alternativa tras estrella",
+        "alternativa tras estrella externa", "estrella sin el nombre", "estrella condicional dentro",
+        "estrella condicional", "estrella condicional sin el nombre", "estrella entre dos",
+        "estrella ilegible", "estrella opaca", "ilegible antes", "clase condicional", "del",
+        "alternativa None", "alternativa None reexportada"])
+def test_doubtful_bindings(files, shown):
+    assert [text.split("\n")[0] for _, text in signatures({**F, **files})] == shown
+
+
+@pytest.mark.parametrize("name", ["__doc__", "__name__", "__file__", "__path__"])
+def test_names_every_module_has_are_not_said_to_be_missing(name):
+    project = tree({"pkg/__init__.py": "", "main.py": f"from pkg import {name}\n"})
+
+    assert not project.imports("main.py").unresolved
+
+
+@pytest.mark.parametrize("statement, label", [
+    ("from .sub import x", ".sub.x"), ("from ..app.sub import x", "..app.sub.x"),
+    ("from . import x", ".x"),
+])
+def test_unresolved_relative_names_keep_the_dot(statement, label):
+    found = tree({"app/sub/y.py": "", "app/main.py": statement}).imports("app/main.py")
+
+    assert found.unresolved == [label]
+
+
+def test_names_assigned_together_show_the_line_once():
+    files = {"m.py": "A, B, C = range(3)\n", "main.py": "from m import A, B, C\nA, B, C\n"}
+
+    assert signatures(files) == [("m.py", "A, B, C = range(3)")]
+
+
+def test_prompt_signatures_use_the_room_left_by_the_manuals_budget(tmp_path):
+    results = shop_of(tmp_path, lines=40)
+    code = sum(c.tokens for c in build_context(plain(results), len, 3000))
+    config = GenerationConfig(max_context_tokens=8000, max_new_tokens=100,
+                              max_rag_tokens=code, max_history_tokens=0)
+
+    parts = build_prompt(system_prompt="sys", question="q", history=[], results=results,
+                         count_tokens=len,
+                         count_messages=lambda m: sum(len(x["content"]) for x in m), config=config)
+
+    used = sum(c.tokens for c in parts.context_chunks)
+    assert used > config.max_rag_tokens and parts.prompt_tokens <= 7900
+    assert any(c.source == "ayuda.py" for c in parts.context_chunks)
+
+
+@pytest.mark.parametrize("spare", [0, 100, 300])
+def test_signatures_do_not_go_past_the_room(tmp_path, spare):
+    results = shop_of(tmp_path)
+    code = sum(c.tokens for c in build_context(plain(results), len, 3000))
+
+    chunks = build_context(results, len, 3000, room=code + spare)
+
+    assert sum(c.tokens for c in chunks) <= code + spare
