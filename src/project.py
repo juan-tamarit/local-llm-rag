@@ -69,6 +69,8 @@ class ProjectRetriever:
         self._python: dict[str, str | None] = {}
         self.requested: str | None = None  # el archivo pedido, si tiene algo que enseñar
         self.notices: list[str] = []  # lo que conviene contar de la última búsqueda
+        # Se llama antes de cada archivo; si lanza, se deja de leer.
+        self.before_each_file = lambda: None
 
     def search_hybrid(self, question: str, limit: int = 20, filters: dict | None = None
                       ) -> list[RetrievalResult]:
@@ -165,10 +167,12 @@ class ProjectRetriever:
 
     def _read_chunks(self) -> list[dict]:
         code, prose = CodeSplitter(), RecursiveTextSplitter()
-        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS, self.file)
+        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS, self.file,
+                           self.before_each_file)
         self._python = {source: text for source, text in files.items() if source.endswith(".py")}
         chunks: dict[str, dict] = {}
         for source, text in files.items():
+            self.before_each_file()
             if text is None:
                 continue
             path = Path(source)
@@ -187,8 +191,8 @@ class ProjectRetriever:
         return list(chunks.values())
 
 
-def read_files(root: Path, notices: list[str], extensions: set[str], file: Path | None = None
-               ) -> dict[str, str | None]:
+def read_files(root: Path, notices: list[str], extensions: set[str], file: Path | None = None,
+               before_each_file=lambda: None) -> dict[str, str | None]:
     """Los archivos del proyecto con esas extensiones, más el pedido: ruta relativa -> texto,
     o None si no se puede leer. Es la única puerta por la que se lee el proyecto."""
     paths = {p for p in _project_files(root, notices) if p.suffix.lower() in extensions}
@@ -196,6 +200,7 @@ def read_files(root: Path, notices: list[str], extensions: set[str], file: Path 
         paths.add(file)
     files: dict[str, str | None] = {}
     for path in sorted(paths):
+        before_each_file()
         try:
             text = _read_text(root, path)
             files[path.resolve().relative_to(root).as_posix()] = text

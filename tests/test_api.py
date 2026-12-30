@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from src import model_choice
 from src.api import app as api
 from src.embeddings.vector_store import VectorStore
+from src import project as project_reading
 from src.generation import engine, ollama
 from src.generation.base import GenerationConfig
 from src.generation.ollama import OllamaLLM
@@ -34,6 +35,7 @@ class FakeLLM:
     def __init__(self, behaviour=None):
         self.behaviour = behaviour
         self.asked = []
+        self.truncated = False
 
     def generate_stream(self, messages, max_new_tokens, cancel=None):
         self.asked.append(messages)
@@ -319,11 +321,11 @@ def test_two_questions_at_once_do_not_mix_and_state_keeps_answering(client, llm,
 class Caller:
     """Una petición ASGI de la que se puede colgar a voluntad."""
 
-    def __init__(self, app, question):
+    def __init__(self, app, question, **body):
         self.hang_up = asyncio.Event()
         self.body = b""
         self._received = [{"type": "http.request",
-                           "body": json.dumps({"pregunta": question}).encode()}]
+                           "body": json.dumps({"pregunta": question, **body}).encode()}]
         scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.4"},
                  "http_version": "1.1", "method": "POST", "path": "/api/preguntar",
                  "raw_path": b"/api/preguntar", "query_string": b"", "root_path": "",
@@ -535,3 +537,184 @@ def test_dependencies_of_what_cannot_be_followed_are_explained(client, linked, b
 
     assert response.status_code == 400, response.text
     assert message in response.json()["error"]
+
+
+def notices(found):
+    return [data["texto"] for name, data in found if name == "aviso"]
+
+
+def test_an_answer_cut_at_the_length_limit_is_warned_before_the_end(client, llm):
+    def cut(question):
+        llm.truncated = True
+        yield "Vale [S1]"
+
+    llm.behaviour = cut
+
+    found = ask(client, pregunta="k")
+
+    assert [name for name, _ in found] == ["token", "aviso", "fin"]
+    assert "incompleta" in found[1][1]["texto"] and "`respuesta`" in found[1][1]["texto"]
+
+
+def test_project_notices_reach_questions_and_fragments(client, llm, project):  # noqa: F811
+    body = {"pregunta": "berenjena", "proyecto": str(project)}
+
+    found = ask(client, **body)
+    fragments = client.post("/api/fragmentos", json=body).json()
+
+    assert [name for name, _ in found][:2] == ["aviso", "token"]
+    assert "nada relacionado" in notices(found)[0]
+    assert "nada relacionado" in fragments["avisos"][0]
+
+
+def test_a_file_that_does_not_fit_is_warned(client, monkeypatch, project):  # noqa: F811
+    tiny = GenerationConfig(max_rag_tokens=3)  # ni la cabecera del fragmento cabe
+    monkeypatch.setattr(engine, "load_generator", lambda: (FakeLLM(), WordCounter(), tiny))
+
+    found = ask(client, pregunta="fusionar", proyecto=str(project), archivo="fusion.py")
+
+    assert any("fusion.py no ha cabido" in text for text in notices(found))
+
+
+def test_hanging_up_stops_reading_the_project(index, llm, project, monkeypatch):  # noqa: F811
+    for number in range(100):
+        (project / f"m{number:03}.py").write_text("x = 1", encoding="utf-8")
+    read, real = [], project_reading._read_text
+
+    def slow(root, path):
+        read.append(path)
+        time.sleep(0.05)
+        return real(root, path)
+
+    monkeypatch.setattr(project_reading, "_read_text", slow)
+    app = api.create_app(index)
+
+    async def scenario():
+        caller = Caller(app, "k", proyecto=str(project))
+        await until(lambda: len(read) > 3)
+        caller.hang_up.set()
+        await asyncio.wait_for(caller.task, 5)
+        await asyncio.sleep(0.5)
+        stopped_at = len(read)
+        following = Caller(app, "otra")
+        await asyncio.wait_for(following.task, 5)
+        assert b"event: fin" in following.body and b"otra pregunta" not in following.body
+        assert len(read) == stopped_at < 50
+
+    asyncio.run(scenario())
+    assert len(llm.asked) == 1
+
+
+def test_questions_are_answered_in_the_order_they_arrive(index, llm):  # noqa: F811
+    release = Event()
+
+    def held(question):
+        release.wait(10)
+        yield "Vale [S1]."
+
+    llm.behaviour = held
+    app = api.create_app(index)
+    names = ["q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7"]
+
+    async def scenario():
+        callers = [Caller(app, names[0])]
+        await until(lambda: llm.asked)
+        for name in names[1:]:
+            callers.append(Caller(app, name))
+            await until(lambda: b"event: aviso" in callers[-1].body)
+        await asyncio.sleep(0.35)  # las que esperan han tenido que volver a probar
+        release.set()
+        await asyncio.wait_for(asyncio.gather(*(c.task for c in callers)), 10)
+
+    asyncio.run(scenario())
+
+    assert [m[-1]["content"].split("<question>\n")[1].split("\n")[0] for m in llm.asked] == names
+
+
+def test_closing_the_server_ends_a_half_answer_with_an_error_event(index, llm):  # noqa: F811
+    release = Event()
+
+    def held(question):
+        yield "Vale"
+        release.wait(10)
+
+    llm.behaviour = held
+    app = api.create_app(index)
+
+    async def scenario():
+        caller = Caller(app, "k")
+        await until(lambda: b"event: token" in caller.body)
+        caller.task.cancel()  # lo que hace uvicorn al agotar el plazo de cierre
+        await asyncio.wait_for(caller.task, 5)
+        assert events(caller.body.decode())[-1][0] == "error"
+        assert "cerrado" in events(caller.body.decode())[-1][1]["mensaje"]
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        release.set()
+
+
+def test_the_server_does_not_wait_for_the_answer_to_end_when_closing(monkeypatch):
+    calls = []
+    monkeypatch.setattr(api.uvicorn, "run", lambda app, **options: calls.append(options))
+
+    api.main([])
+
+    assert 0 < calls[0]["timeout_graceful_shutdown"] <= 5
+
+
+@pytest.mark.parametrize("gpu, available, detail", [
+    (None, False, "gráfica"), ("nvidia-smi", True, "se descargará"),
+])
+def test_state_with_transformers(client, monkeypatch, gpu, available, detail):
+    use_settings(monkeypatch, motor="transformers")
+    monkeypatch.setattr(api.service.shutil, "which", lambda name: gpu)
+    monkeypatch.setattr(api.service, "installed_models", lambda engine, **options: [])
+
+    state = client.get("/api/estado").json()
+
+    assert state["disponible"] is available and detail in state["detalle"]
+
+
+@pytest.mark.parametrize("site, status", [
+    ("cross-site", 403), ("same-site", 403), ("same-origin", 200), ("none", 200),
+])
+def test_requests_from_other_pages_without_origin_are_refused(client, llm, site, status):
+    assert client.get("/api/estado", headers={"Sec-Fetch-Site": site}).status_code == status
+
+
+@pytest.mark.parametrize("method, path, body, status, message", [
+    ("get", "/api/nada", None, 404, "No existe"),
+    ("get", "/api/preguntar", None, 405, "método"),
+    ("post", "/api/preguntar", "[" * 100_000 + "]" * 100_000, 400, "No se puede"),
+    ("post", "/api/preguntar", '{"pregunta": "' + "a" * 100_001 + '"}', 400, "demasiado largo"),
+    ("post", "/api/preguntar", '{"pregunta": "' + "a" * 3_000_000 + '"}', 413, "demasiado grande"),
+], ids=["ruta", "método", "anidado", "pregunta larga", "cuerpo enorme"])
+def test_every_refusal_is_explained_the_same_way(
+        client, llm, method, path, body, status, message):
+    response = client.request(method, path, content=body,
+                              headers={"Content-Type": "application/json"} if body else {})
+
+    assert response.status_code == status, response.text[:300]
+    assert list(response.json()) == ["error"] and message in response.json()["error"]
+
+
+@pytest.mark.parametrize("route", ["/api/preguntar", "/api/fragmentos"])
+def test_internal_errors_are_written_to_the_console(client, llm, monkeypatch, caplog, route):
+    def fail(*args, **kwargs):
+        raise ValueError("fallo nuestro")
+
+    monkeypatch.setattr(VectorStore, "search", fail)
+
+    client.post(route, json={"pregunta": "k"})
+
+    assert "fallo nuestro" in caplog.text and "test_api.py" in caplog.text
+
+
+def test_a_body_without_a_declared_size_is_refused(client, llm):
+    response = client.post("/api/preguntar", content=iter([b'{"pregunta": "k"}']),
+                           headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 411 and "tamaño" in response.json()["error"]
+    assert not llm.asked

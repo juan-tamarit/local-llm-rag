@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import json
 import logging
+import traceback
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from threading import Thread
@@ -18,6 +19,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StringConstraints,
                       field_validator, model_validator)
 from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
 
 from src.api import service
 from src.asking import MODES
@@ -32,6 +34,10 @@ HOST = "127.0.0.1"
 LOCAL_NAMES = {HOST, "localhost"}
 UNEXPECTED = "Error inesperado. El detalle está en la consola del servidor."
 NO_MEMORY = "La gráfica se ha quedado sin memoria. Elige un modelo más pequeño."
+CLOSING = "El servidor se ha cerrado: la respuesta está incompleta."
+MAX_BODY_BYTES = 2_000_000
+REFUSALS = {404: "No existe esa dirección.", 405: "Esa dirección no admite ese método.",
+            413: "La petición es demasiado grande."}
 
 
 def _absolute(folder: str) -> str:
@@ -145,6 +151,7 @@ def create_app(index_dir: Path = DEFAULT_INDEX_DIR) -> FastAPI:
             body.pregunta, MODES[body.modo], project, history, cancel, emit))
 
     app.add_exception_handler(RequestValidationError, _invalid_request)
+    app.add_exception_handler(HTTPException, _refused)
     for failure, status in ((ValueError, 400), (IndexUnavailableError, 503),
                             (RuntimeError, 503), (OSError, 503), (Exception, 500)):
         app.add_exception_handler(failure, _explain(status))
@@ -158,11 +165,22 @@ def _error(status: int, message: str) -> JSONResponse:
 def _explain(status: int):
     def handler(request: Request, exc: Exception) -> JSONResponse:
         # Lo que dice el motor está escrito para quien pregunta; lo demás, no.
-        if status == 500:
+        if status == 500:  # uvicorn ya escribe el volcado
             return _error(status, UNEXPECTED)
+        _log(exc)
         return _error(400 if isinstance(exc, UnreadableFile) else status, str(exc))
 
     return handler
+
+
+def _log(exc: Exception) -> None:
+    """Deja en la consola qué ha fallado y dónde, sin volcado."""
+    where = traceback.extract_tb(exc.__traceback__)[-1]
+    logger.warning("No se ha podido responder: %r (%s:%d)", exc, where.filename, where.lineno)
+
+
+def _refused(request: Request, exc: HTTPException) -> JSONResponse:
+    return _error(exc.status_code, REFUSALS.get(exc.status_code, "No se puede atender la petición."))
 
 
 def _invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
@@ -172,6 +190,9 @@ def _invalid_request(request: Request, exc: RequestValidationError) -> JSONRespo
     if error["type"] == "value_error":
         return _error(400, error["msg"].removeprefix("Value error, "))
     field = ".".join(str(part) for part in error["loc"][1:]) or "cuerpo"
+    if error["type"] == "string_too_long":
+        limit = error["ctx"]["max_length"]
+        return _error(400, f"El dato `{field}` es demasiado largo (máximo {limit} caracteres).")
     return _error(400, f"El dato `{field}` falta, sobra o no es válido.")
 
 
@@ -189,6 +210,9 @@ class _LocalOnly:
 
 
 def _refusal(method: str, headers: Headers) -> tuple[int, str] | None:
+    # Sin Origin (una imagen, un `fetch` sin CORS), el navegador aún dice de dónde viene.
+    if headers.get("sec-fetch-site") in ("cross-site", "same-site"):
+        return 403, "No se atienden peticiones de otras páginas."
     # Host: una web ajena cuyo nombre apunte aquí (DNS rebinding) trae el suyo.
     host = headers.get("host", "")
     if host.rsplit(":", 1)[0].lower() not in LOCAL_NAMES:
@@ -199,7 +223,17 @@ def _refusal(method: str, headers: Headers) -> tuple[int, str] | None:
     content_type = headers.get("content-type", "").split(";")[0].strip().lower()
     if method == "POST" and content_type != "application/json":
         return 415, "La petición debe ir como application/json."
+    # No con el `max_body_size` de FastAPI, que responde en texto y en inglés.
+    if "transfer-encoding" in headers:
+        return 411, "La petición debe indicar su tamaño (Content-Length)."
+    if int(headers.get("content-length") or 0) > MAX_BODY_BYTES:
+        return 413, REFUSALS[413]
     return None
+
+
+def _frame(event: str, data: dict) -> bytes:
+    text = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+    return text.encode(errors="replace")
 
 
 class _EventStream(Response):
@@ -222,11 +256,9 @@ class _EventStream(Response):
                 loop.call_soon_threadsafe(frames.put_nowait, frame)
 
         def emit(event: str, data: dict) -> None:
-            text = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-            put(text.encode(errors="replace"))
+            put(_frame(event, data))
 
         async def forward():
-            await send({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
             while frame := await frames.get():
                 await send({"type": "http.response.body", "body": frame, "more_body": True})
             await send({"type": "http.response.body", "body": b""})
@@ -235,11 +267,16 @@ class _EventStream(Response):
             while (await receive())["type"] != "http.disconnect":
                 pass
 
+        await send({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
         # Un hilo por pregunta: una que espera su turno no ocupa los que atienden lo demás.
         Thread(target=self._run, args=(emit, cancel, put), daemon=True).start()
         tasks = [asyncio.create_task(forward()), asyncio.create_task(hung_up())]
         try:
             await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            # uvicorn, al cerrarse: en vez de cortar, se dice que falta el resto.
+            tasks[0].cancel()
+            await send({"type": "http.response.body", "body": _frame("error", {"mensaje": CLOSING})})
         finally:
             cancel.cancel()
             for task in tasks:
@@ -249,6 +286,7 @@ class _EventStream(Response):
         try:
             self.work(emit, cancel)
         except (RuntimeError, ValueError, OSError) as exc:
+            _log(exc)
             # torch describe la falta de memoria con un volcado en inglés.
             message = NO_MEMORY if type(exc).__name__ == "OutOfMemoryError" else str(exc)
             emit("error", {"mensaje": message})

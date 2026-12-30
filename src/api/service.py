@@ -1,25 +1,25 @@
 """Lo que comparten las peticiones: el índice, el generador y el turno para usarlo."""
-import logging
 import shutil
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from threading import Lock
+from threading import Condition
 from types import SimpleNamespace
 from typing import Callable
 
 from src.asking import (NO_SOURCES_NOTICE, file_left_out_notice, manuals_retriever,
                         without_manuals_notice)
-from src.generation.base import Cancellation, Exchange, GenerationConfig, Mode
+from src.generation.base import Abandoned, Cancellation, Exchange, GenerationConfig, Mode
 from src.index_access import NoManualsError, open_index
 from src.model_choice import installed_models, is_same_model
 from src.model_paths import generator_engine, generator_model, model_settings
 from src.project import ProjectRetriever
 
-logger = logging.getLogger(__name__)
-
 # (nombre del evento, datos)
 Emit = Callable[[str, dict], None]
+TRUNCATED_NOTICE = ("la respuesta está incompleta: ha llegado al límite de longitud. Sube "
+                    "`respuesta` en la configuración.")
 # Segundos que se espera a Ollama para decir el estado.
 STATE_TIMEOUT = 1
 
@@ -32,7 +32,8 @@ class Assistant:
         self._store = None
         self._manuals = None
         # ponytail: se genera de una respuesta en una; dos modelos a la vez no caben en la gráfica.
-        self._turn = Lock()
+        self._queue: deque = deque()  # por orden de llegada; responde la primera
+        self._turn = Condition()
         self._generator = None
         self._settings = None
 
@@ -51,9 +52,10 @@ class Assistant:
     def answer(self, question: str, mode: Mode, project: ProjectRetriever | None,
                history: list[Exchange], cancel: Cancellation, emit: Emit) -> None:
         """Emite `aviso`, `token` y, al final, `fin`. Si se cancela, lo deja sin más."""
-        with self._taking_turn(cancel, emit):
-            if cancel.cancelled:
-                return
+        if project:
+            project.before_each_file = cancel.raise_if_cancelled
+        with suppress(Abandoned), self._taking_turn(cancel, emit):
+            cancel.raise_if_cancelled()
             # Aquí y no arriba: el estado y los fragmentos no cargan nada del generador.
             from src.generation.pipeline import RAGGenerator
 
@@ -81,22 +83,27 @@ class Assistant:
                     emit("aviso", {"texto": NO_SOURCES_NOTICE})
                 if notice := file_left_out_notice(project, value):
                     emit("aviso", {"texto": notice})
+                if llm.truncated:
+                    emit("aviso", {"texto": TRUNCATED_NOTICE})
                 emit("fin", {"respuesta": value.answer, "fuentes": [
                     {"ref": source["ref"], **_location(source)} for source in value.sources]})
 
     @contextmanager
     def _taking_turn(self, cancel: Cancellation, emit: Emit):
-        """Espera a que acabe la respuesta en marcha, o a que se cancele esta."""
-        taken = self._turn.acquire(blocking=False)
-        if not taken:
-            emit("aviso", {"texto": "Hay otra pregunta en marcha; empiezo cuando termine."})
-            while not taken and not cancel.cancelled:
-                taken = self._turn.acquire(timeout=0.1)
+        """Espera a que acaben las preguntas anteriores, o a que se cancele esta."""
+        ticket = object()
+        with self._turn:
+            self._queue.append(ticket)
+            if self._queue[0] is not ticket:
+                emit("aviso", {"texto": "Hay otra pregunta en marcha; empiezo cuando termine."})
+                while self._queue[0] is not ticket and not cancel.cancelled:
+                    self._turn.wait(0.1)
         try:
             yield
         finally:
-            if taken:
-                self._turn.release()
+            with self._turn:
+                self._queue.remove(ticket)
+                self._turn.notify_all()
 
     def _retriever(self, project: ProjectRetriever | None):
         """Dónde buscar y lo que hay que avisar."""
@@ -146,22 +153,24 @@ def state() -> dict:
     engine = model = None
     try:
         engine, model = generator_engine(), generator_model()
-        problem = _problem(engine, model)
+        available, detail = _availability(engine, model)
     except (RuntimeError, ValueError, OSError) as exc:
-        problem = str(exc)
-    return {"motor": engine, "modelo": model, "disponible": problem is None, "detalle": problem}
+        available, detail = False, str(exc)
+    return {"motor": engine, "modelo": model, "disponible": available, "detalle": detail}
 
 
-def _problem(engine: str, model: str) -> str | None:
+def _availability(engine: str, model: str) -> tuple[bool, str | None]:
+    """Si se puede preguntar y lo que conviene saber."""
     # nvidia-smi y no torch.cuda: importar torch tarda segundos.
     if engine == "transformers" and not shutil.which("nvidia-smi"):
-        return "Transformers necesita una gráfica NVIDIA y no se encuentra ninguna."
+        return False, "Transformers necesita una gráfica NVIDIA y no se encuentra ninguna."
     installed = installed_models(engine, **({"timeout": STATE_TIMEOUT} if engine == "ollama" else {}))
     if any(is_same_model(m.name, model) for m in installed):
-        return None
+        return True, None
     if engine == "ollama":
-        return f"El modelo '{model}' no está descargado en Ollama. Descárgalo con: ollama pull {model}"
-    return f"El modelo '{model}' no está descargado; se descargará con la primera pregunta."
+        return False, (f"El modelo '{model}' no está descargado en Ollama. "
+                       f"Descárgalo con: ollama pull {model}")
+    return True, f"El modelo '{model}' no está descargado; se descargará con la primera pregunta."
 
 
 def _cancellable(llm, cancel: Cancellation):

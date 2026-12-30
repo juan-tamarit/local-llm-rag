@@ -11,6 +11,10 @@ class Mode(str, Enum):
     CONSULTANT = "consultant"
 
 
+class Abandoned(Exception):
+    """Ya nadie espera la respuesta: se deja a medias."""
+
+
 class Cancellation:
     """Aviso de que ya nadie espera la respuesta; se puede dar desde cualquier hilo."""
 
@@ -22,6 +26,10 @@ class Cancellation:
     @property
     def cancelled(self) -> bool:
         return self._event.is_set()
+
+    def raise_if_cancelled(self) -> None:
+        if self.cancelled:
+            raise Abandoned
 
     def on_cancel(self, callback: Callable[[], None]) -> None:
         """Se llama al cancelar, o ahora mismo si ya se ha cancelado."""
