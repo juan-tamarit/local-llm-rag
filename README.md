@@ -306,7 +306,7 @@ y la acaba con un `error`.
 
 | Petición | Qué hace |
 |---|---|
-| `GET /api/documentos` | `{"documentos": [{"archivo", "estado", "fragmentos", "motivo", "modificable"}]}` |
+| `GET /api/documentos` | `{"documentos": [{"archivo", "estado", "bytes", "fragmentos", "motivo", "modificable"}]}` |
 | `PUT /api/documentos/<ruta>` | Sube un documento: el cuerpo es el archivo tal cual. Responde 202 `{"archivo", "estado": "pendiente"}` |
 | `PUT /api/documentos/<ruta>?sustituir=true` | Lo mismo, sustituyendo el que haya; sin ello, 409 |
 | `DELETE /api/documentos/<ruta>` | Borra el archivo de la biblioteca y sus fragmentos. Responde `{"archivo"}` |
@@ -324,7 +324,7 @@ descargados) se lista con `"modificable": false` y no se sube ni se quita suelto
 su actualización.
 
 `estado` es `pendiente`, `procesando`, `listo` o `error` (con `motivo`); `fragmentos` es lo
-que hay ahora en las búsquedas. Se procesa de un documento en uno, en segundo plano, y
+que hay ahora en las búsquedas y `bytes`, lo que ocupa el archivo. Se procesa de un documento en uno, en segundo plano, y
 mientras tanto se puede preguntar. Si una versión nueva no se puede leer, se conserva la
 anterior en las búsquedas (una sin texto sí la quita). Lo que quede a medias al cerrar el
 servidor se retoma al arrancarlo, y también se procesa lo que copies a mano en la carpeta.

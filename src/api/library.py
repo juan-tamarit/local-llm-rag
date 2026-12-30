@@ -123,7 +123,11 @@ class Library:
         return self._entry(name, "pendiente", document)
 
     def _entry(self, name: str, state: str, document: dict | None, reason: str | None = None) -> dict:
-        return {"archivo": name, "estado": state,
+        try:
+            size = (self.root / name).stat().st_size
+        except OSError:
+            size = None
+        return {"archivo": name, "estado": state, "bytes": size,
                 "fragmentos": document["chunks"] if document else 0,
                 "motivo": reason, "modificable": not is_managed(self.root, name)}
 

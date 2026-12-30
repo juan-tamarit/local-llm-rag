@@ -115,7 +115,7 @@ def test_the_first_document_creates_the_index_and_is_found_by_words(client, docs
     assert response.status_code == 202
     assert response.json() == {"archivo": "guias/huerta.md", "estado": "pendiente"}
     found = wait_for(client, "guias/huerta.md", "listo")
-    assert found == {"archivo": "guias/huerta.md", "estado": "listo", "fragmentos": 1,
+    assert found == {"archivo": "guias/huerta.md", "estado": "listo", "bytes": 33, "fragmentos": 1,
                      "motivo": None, "modificable": True}
     assert (docs / "guias" / "huerta.md").read_bytes().endswith(b"morada.")
     assert lexical_hits(client, "berenjena") == ["# Titulo\n\nLa berenjena es morada."]
@@ -446,7 +446,7 @@ def test_a_file_deleted_by_hand_is_listed_until_it_is_removed(client, docs):
 
     found = listing(client)["a.md"]
 
-    assert found["estado"] == "error" and found["fragmentos"] == 1
+    assert found["estado"] == "error" and found["fragmentos"] == 1 and found["bytes"] is None
     assert "ya no está" in found["motivo"]
     assert client.delete("/api/documentos/a.md").status_code == 200
     assert listing(client) == {}
