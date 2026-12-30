@@ -234,18 +234,27 @@ igual y los dos tienen lo que se pide, se sigue el del proyecto.
 En TypeScript y JavaScript es igual (`dependencias src/carrito.tsx`). Se siguen `import`,
 `export … from`, y `import()` y `require` con el texto escrito tal cual; los relativos,
 con o sin extensión (`./precios.js` puede ser `precios.ts`), los `index` y los alias de
-`paths` y `baseUrl` del `tsconfig.json` más cercano (con `extends` relativo y, si no tiene
-alias propios, los de sus `references`). Los `.json` del proyecto se leen para esto, con
-las mismas reglas que el resto, pero no se busca en ellos.
+`paths` y `baseUrl` del `tsconfig.json` o `jsconfig.json` más cercano (con `extends` relativo
+y, si no tiene alias propios, los de sus `references`). Los `.json` del proyecto se leen
+para esto, con las mismas reglas que el resto, solo cuando lo preguntado es TypeScript o
+JavaScript, y no se busca en ellos.
 
-- Se nombra como dudoso, sin seguirlo: un alias que no lleva a ningún archivo o que no se
-  puede saber (tsconfig roto, o que hereda de fuera de la carpeta), un paquete del propio
-  proyecto importado por su nombre, `#…`, `/…`, y `./a` cuando hay a la vez `a.ts` y `a.js`.
-- No se siguen los `.mjs`, `.cjs`, `.mts` ni `.cts`, ni se leen `jsconfig.json` ni los alias
-  definidos solo en la configuración de Vite o Webpack.
+- Se nombra como dudoso, sin seguirlo: un `import` con `?` (`logo.svg?react`), un alias que
+  no lleva a ningún archivo o que no se puede saber (tsconfig roto, o que hereda de fuera de
+  la carpeta), un paquete del propio proyecto importado por su nombre, `#…`, `/…`, y `./a`
+  cuando hay a la vez `a.ts` y `a.js`.
+- De un `import` relativo solo se dice que no existe si en su carpeta no hay nada que empiece
+  por ese nombre y ningún tsconfig puede llevarlo a otro sitio (`rootDirs`, `moduleSuffixes`
+  o uno que no se puede leer). Para saberlo se miran los nombres de las carpetas del proyecto,
+  sin seguir enlaces.
+- No se siguen los `.mjs`, `.cjs`, `.mts` ni `.cts`, ni los alias definidos solo en la
+  configuración de Vite o Webpack.
 - No se enseña la firma de lo que llega por un archivo con errores de sintaxis, de un
-  `export default` envuelto en algo que no sea `memo` o `forwardRef`, ni de un nombre que donde se
-  usa está tapado por uno local.
+  `export default` envuelto en algo que no sea `memo` o `forwardRef`, ni de un nombre que
+  donde se usa está tapado por uno local.
+- Hay código correcto que el analizador no entiende, como un `&` suelto en el texto o en un
+  atributo de JSX (`Tom & Jerry`): de ese archivo se avisa que no se puede analizar entero y
+  no se enseñan firmas de lo que define.
 
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
