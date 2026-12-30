@@ -1,0 +1,65 @@
+"""De qué depende un archivo Python del proyecto y quién depende de él, sin usar el modelo."""
+import argparse
+import sys
+from pathlib import Path
+
+from src.dependencies import DependencyGraph
+from src.project import read_files, resolve_file
+
+
+def main(argv: list[str] | None = None) -> None:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
+    parser = argparse.ArgumentParser(prog="dependencias", description=__doc__)
+    parser.add_argument("archivo", type=Path, help="archivo .py del proyecto")
+    parser.add_argument("--proyecto", type=Path, default=Path("."), metavar="CARPETA",
+                        help="carpeta del proyecto (por defecto, la actual)")
+    parser.add_argument("--profundidad", type=int, metavar="N",
+                        help="cuántos saltos seguir (1 = solo lo directo; por defecto, todos)")
+    args = parser.parse_args(argv)
+    if args.profundidad is not None and args.profundidad < 1:
+        parser.error("--profundidad debe ser 1 o más")
+    try:
+        _show(args.proyecto.resolve(), args.archivo, args.profundidad)
+    except (RuntimeError, OSError) as exc:
+        sys.exit(f"Error: {exc}")
+    except KeyboardInterrupt:
+        sys.exit("Cancelado.")
+
+
+def _show(root: Path, file: Path, depth: int | None) -> None:
+    if not root.is_dir():
+        sys.exit(f"Error: No es una carpeta: {root}")
+    path = resolve_file(root, file)
+    if path.suffix.lower() != ".py":
+        sys.exit("Error: solo se siguen las dependencias de archivos .py.")
+    name = path.relative_to(root).as_posix()
+    notices: list[str] = []
+    graph = DependencyGraph(read_files(root, notices, {".py"}, path), root.name)
+    direct = graph.imports(name)
+    print(name)
+    _print_levels("Depende de", graph.dependencies(name, depth))
+    _print_levels("Dependen de él", graph.dependents(name, depth))
+    for title, names in (("Fuera del proyecto o no encontradas (no se leen)", direct.external),
+                         ("Sin resolver", direct.unresolved),
+                         ("Dudosas, pueden ser más de una cosa (no se siguen)", direct.ambiguous),
+                         ("Del proyecto, pero no se leen", direct.unread)):
+        if names:
+            print(f"{title}: {', '.join(names)}")
+    notices += [f"{p} no se puede analizar (errores de sintaxis o código demasiado anidado): "
+                "de él solo se siguen los import de una línea."
+                for p in sorted(graph.broken)]
+    notices += [f"{p} tiene import dudosos ({', '.join(names)}): puede depender de más archivos."
+                for p, names in sorted(graph.ambiguous.items()) if p != name]
+    for notice in notices:
+        print(f"Aviso: {notice}", file=sys.stderr)
+
+
+def _print_levels(title: str, files: list[tuple[str, int]]) -> None:
+    print(f"{title}:" if files else f"{title}: ningún archivo del proyecto")
+    for path, level in files:
+        print(f"  {path}" + ("" if level == 1 else f"  (indirecto, a {level} saltos)"))
+
+
+if __name__ == "__main__":
+    main()
