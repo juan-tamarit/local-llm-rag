@@ -212,10 +212,23 @@ los `import` del código, sin ejecutarlo: no se ven los que se arman al vuelo
 (`importlib`) ni se cuenta el `__init__.py` que Python ejecuta de paso al importar un
 submódulo.
 
-Tampoco se sigue, ni aquí ni en el contexto, un `import` que según cómo se ejecute el
-programa puede ser otra cosa: el mismo nombre en dos carpetas `src` igual de cercanas,
-un archivo de una carpeta superior sin `__init__.py`, o un archivo junto al código que
-se llama como un módulo estándar. Esos `import` se nombran como dudosos.
+Un `import` se busca en la carpeta del código, en las de más arriba y en el `src` más
+cercano, porque según cómo se ejecute el programa vale uno u otro:
+
+- Si solo uno de esos sitios tiene lo que se pide (el submódulo, los nombres que se
+  importan o usan), se sigue ese.
+- Si lo tienen varios, o hay un archivo con ese nombre que no lo tiene, se nombra como
+  dudoso y no se sigue: podría ser una biblioteca que se llama igual (`redis.py` junto a
+  `from redis import Redis`).
+- Solo se dice que algo no existe si se busca en un sitio seguro: la raíz del proyecto, un
+  paquete de `src` importado desde fuera de `src` o desde él mismo, o un `import`
+  relativo.
+- Un archivo que se llama como un módulo estándar (`logging.py`) solo se da por bueno si
+  está en la raíz; en otra carpeta es dudoso, y dentro de un paquete se entiende que se
+  importa el estándar.
+
+Queda un caso que no se distingue: si una biblioteca y un archivo de esos sitios se llaman
+igual y los dos tienen lo que se pide, se sigue el del proyecto.
 
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
