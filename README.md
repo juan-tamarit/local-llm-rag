@@ -233,6 +233,37 @@ igual y los dos tienen lo que se pide, se sigue el del proyecto.
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
 
+## Cambiar un archivo
+
+Desde la carpeta del proyecto, indica el archivo y qué quieres cambiar:
+
+``` bash
+uv run --project C:/ruta/local-llm-rag cambiar tienda/precios.py "lanza ValueError si el precio es negativo"
+```
+
+Se enseñan las diferencias y **no se escribe nada** hasta que contestas `s` o `si`.
+Intro, cualquier otra respuesta, Ctrl+C o no estar en una terminal (entrada o
+salida redirigidas) dejan el archivo como estaba; no hay opción para saltarse la
+pregunta. `--proyecto` indica otra carpeta. Sirve para cambios pequeños y en un
+solo sitio: el modelo se equivoca, así que lee las diferencias.
+
+- No se aplica, y se explica, si el fragmento que el modelo quiere cambiar no está
+  o está repetido, la propuesta no cambia nada, está mal formada o cortada, o el
+  archivo ha cambiado desde que se leyó.
+- El archivo tiene que caber entero en `contexto`; nunca se propone sobre un trozo.
+- En Python, si el resultado no compila se avisa antes de preguntar (se compila sin
+  ejecutarlo, con la versión de Python de esta herramienta).
+- Los caracteres que no se ven o mueven el cursor salen como `⟨U+202E⟩`; en las
+  líneas cambiadas, el tabulador sale como `⇥` y los espacios del final como `·`.
+- Solo archivos UTF-8 (con o sin BOM). Se conservan los saltos de línea, el salto
+  final, los permisos y los bytes de las líneas que no cambian. La escritura es de
+  una vez: o queda el archivo nuevo o queda el anterior.
+- No se escribe fuera del proyecto, en secretos (los mismos que no se leen), a
+  través de enlaces, en archivos de solo lectura o con varios nombres (enlaces
+  duros), ni en rutas de red (tampoco unidades de red).
+- Un archivo que git ignora se puede cambiar, pero se avisa: git no podrá
+  devolverte lo que había.
+
 ## Medir un modelo
 
 Para saber si el modelo configurado es suficiente para trabajar, se le hacen 27
