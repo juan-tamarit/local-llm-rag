@@ -245,7 +245,7 @@ está abierto usa él el índice: ciérralo (Ctrl+C) antes de usar `preguntar` o
 
 | Petición | Qué hace |
 |---|---|
-| `GET /api/estado` | `{"motor", "modelo", "disponible", "detalle"}`: el modelo configurado y, si no se le puede preguntar, por qué |
+| `GET /api/estado` | `{"motor", "modelo", "disponible", "detalle"}`: el modelo configurado, si se le puede preguntar y, en `detalle`, lo que conviene saber |
 | `POST /api/fragmentos` | Lo que encuentra la búsqueda, sin usar el modelo: `{"fragmentos": [{"archivo", "linea_inicial", "linea_final", "origen", "texto"}], "avisos": []}` |
 | `POST /api/preguntar` | La respuesta según se escribe, como Server-Sent Events |
 | `POST /api/dependencias` | De qué depende un archivo del proyecto y quién depende de él, sin usar el modelo ni el índice |
@@ -270,9 +270,9 @@ entran los intercambios más recientes que quepan.
 
 | Evento | Datos | Cuándo |
 |---|---|---|
-| `aviso` | `{"texto"}` | Algo que conviene contar: sin manuales, sin fuentes, hay otra pregunta en marcha… |
+| `aviso` | `{"texto"}` | Algo que conviene contar: sin manuales, sin fuentes, respuesta cortada, hay otra pregunta en marcha… |
 | `token` | `{"texto"}` | Cada trozo de la respuesta |
-| `fin` | `{"respuesta", "fuentes": [{"ref", "archivo", "linea_inicial", "linea_final", "origen"}]}` | La respuesta ha terminado bien |
+| `fin` | `{"respuesta", "fuentes": [{"ref", "archivo", "linea_inicial", "linea_final", "origen"}]}` | No queda nada más; si antes hay un aviso de respuesta incompleta, el modelo llegó a su límite (`respuesta` en la configuración) |
 | `error` | `{"mensaje"}` | No se puede seguir; lo recibido hasta entonces está incompleto |
 
 `dependencias` recibe `{"proyecto", "archivo", "profundidad"}` (los dos primeros,
@@ -293,8 +293,11 @@ mismo que enseña la orden `dependencias`:
 ```
 
 `origen` es `manual` o `proyecto`. Lo que está mal en la petición (pregunta vacía, carpeta
-o archivo que no valen) se responde antes de empezar, con el código 400 y `{"error"}`.
-Las preguntas se contestan de una en una; si cortas la conexión, el modelo deja de generar.
+o archivo que no valen) se responde antes de empezar, con el código 400 y `{"error"}`; las
+demás negativas (403, 404, 413, 415…) llevan la misma forma. El cuerpo puede ocupar hasta 2 MB.
+Las preguntas se contestan de una en una y por orden de llegada; si cortas la conexión, el
+modelo deja de generar. Si cierras el servidor con una respuesta a medias, espera 3 segundos
+y la acaba con un `error`.
 
 ## Medir un modelo
 
