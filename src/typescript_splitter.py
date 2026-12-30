@@ -81,6 +81,25 @@ def _definition_name(node: Node) -> str | None:
     return "default" if node.type == "export_statement" else None  # un callback no es nada
 
 
+def _wraps_definitions(function: Node) -> bool:
+    """Si es el envoltorio de un script, `(function () { … })()`, con funciones o clases dentro."""
+    body = function.child_by_field_name("body")
+    if not any(_declares_function(child) for child in body.named_children):
+        return False
+    called = function
+    while called.parent.type in ("parenthesized_expression", "member_expression"):
+        called = called.parent  # `(…)()` y `(…).call(this)`
+    return called.parent.type == "call_expression" and (
+        called.parent.child_by_field_name("function") == called)
+
+
+def _declares_function(statement: Node) -> bool:
+    if statement.type in VARIABLES:
+        values = [d.child_by_field_name("value") for d in statement.named_children]
+        return any(v and v.type in (*FUNCTIONS, *CLASSES) for v in values)
+    return statement.type in (*FUNCTIONS, *CLASSES)
+
+
 class TypeScriptSplitter(CodeSplitter):
     """El mismo resultado que `CodeSplitter`, con la gramática de cada extensión."""
 
@@ -98,7 +117,7 @@ class TypeScriptSplitter(CodeSplitter):
             node, parent = pending.pop()
             name = (node_text(node.child_by_field_name("name"))
                     if node.type == "method_definition" else _definition_name(node))
-            if not name and node.type in FUNCTIONS:
+            if not name and node.type in FUNCTIONS and not _wraps_definitions(node):
                 continue  # un callback queda entero, como código suelto
             if not name:
                 pending += [(child, parent) for child in reversed(node.named_children)]

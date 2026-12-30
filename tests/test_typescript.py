@@ -332,6 +332,24 @@ def test_a_callback_is_not_split_by_what_it_declares():
     assert [c["content"] for c in split("a.js", code)] == [code]
 
 
+@pytest.mark.parametrize("start, end", [
+    ("(function () {", "})();"), ("(() => {", "})();"), ("(function () {", "}());"),
+    ("!function () {", "}();"), ("(function () {", "}).call(this);"),
+    ("(async () => {", "})();")])
+def test_functions_inside_a_wrapper_are_split(start, end):
+    declared = "function f() {\n  return 1;\n}\nclass A {}\nconst g = () => 2;"
+
+    names = [c["section"] for c in split("a.js", f"{start}\n{declared}\n{end}\n")]
+
+    assert names[:3] == ["f", "A", "g"]
+
+
+def test_a_function_called_in_place_that_declares_none_stays_whole():
+    code = "(async () => {\n  const x = a.map((i) => i.b);\n  enviar(x);\n})();\n"
+
+    assert [c["content"] for c in split("a.js", code)] == [code]
+
+
 def test_anonymous_functions_are_not_called_default():
     code = """const slice = createSlice({ reducers: { anadir(state) {
   state.items = state.items.filter(i => i);
