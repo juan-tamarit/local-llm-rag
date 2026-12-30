@@ -3,13 +3,15 @@ from __future__ import annotations
 import json
 import math
 import re
+import socket
 import urllib.request
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from typing import Iterator
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 
 from src.model_paths import MISMATCH_HINT, ProgressCallback
-from .base import GenerationConfig
+from .base import Cancellation, GenerationConfig
 
 OLLAMA_URL = "http://127.0.0.1:11434"
 # Segundos sin recibir nada; en un ordenador sin gráfica la primera palabra tarda.
@@ -18,9 +20,9 @@ TIMEOUT = 600
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def list_models(url: str = OLLAMA_URL) -> list[dict]:
+def list_models(url: str = OLLAMA_URL, timeout: float = TIMEOUT) -> list[dict]:
     """Los modelos descargados en Ollama, con su nombre, su tamaño y lo que saben hacer."""
-    return next(_json_lines(url, "/api/tags"), {}).get("models", [])
+    return next(_json_lines(url, "/api/tags", timeout=timeout), {}).get("models", [])
 
 
 def pull_model(name: str, on_progress: ProgressCallback, url: str = OLLAMA_URL) -> None:
@@ -35,13 +37,14 @@ def pull_model(name: str, on_progress: ProgressCallback, url: str = OLLAMA_URL) 
     raise RuntimeError(f"La descarga de '{name}' se cortó antes de terminar.")
 
 
-def _json_lines(url: str, path: str, body: dict | None = None) -> Iterator[dict]:
+def _json_lines(url: str, path: str, body: dict | None = None,
+                timeout: float = TIMEOUT) -> Iterator[dict]:
     request = urllib.request.Request(
         url + path, None if body is None else json.dumps(body).encode(),
         {"Content-Type": "application/json"},
     )
     try:
-        with _opener.open(request, timeout=TIMEOUT) as response:
+        with _opener.open(request, timeout=timeout) as response:
             for line in response:
                 yield json.loads(line)
     except HTTPError as exc:
@@ -53,9 +56,17 @@ def _json_lines(url: str, path: str, body: dict | None = None) -> Iterator[dict]
         raise RuntimeError(f"Se cortó la conexión con Ollama: {exc}") from exc
 
 
-def _unreachable(url: str, exc: URLError) -> str:
+def _unreachable(url: str, exc: OSError) -> str:
     return (f"Ollama no responde en {url}. Abre Ollama (se instala desde "
-            f"https://ollama.com) y vuelve a intentarlo. Detalle: {exc.reason}")
+            f"https://ollama.com) y vuelve a intentarlo. Detalle: {getattr(exc, 'reason', exc)}")
+
+
+def _hang_up(connection: socket.socket) -> None:
+    """Corta la conexión aunque otro hilo esté esperando datos de ella; Ollama deja de generar."""
+    try:
+        connection.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass  # ya estaba cerrada
 
 
 def _mismatch_hint(model_name: str) -> str:
@@ -78,7 +89,10 @@ class OllamaLLM:
         return "".join(self.generate_stream(messages, max_new_tokens, temperature)).strip()
 
     def generate_stream(self, messages: list[dict], max_new_tokens: int = 512,
-                        temperature: float = 0.0) -> Iterator[str]:
+                        temperature: float = 0.0,
+                        cancel: Cancellation | None = None) -> Iterator[str]:
+        """Si se cancela con `cancel`, deja de generar y acaba sin error."""
+        cancel = cancel or Cancellation()
         body = {
             "model": self.model_name,
             "messages": messages,
@@ -89,12 +103,23 @@ class OllamaLLM:
             "options": {"num_ctx": self.num_ctx, "num_predict": max_new_tokens,
                         "temperature": temperature},
         }
-        request = urllib.request.Request(
-            f"{self.url}/api/chat", json.dumps(body).encode(),
-            {"Content-Type": "application/json"},
-        )
+        if cancel.cancelled:
+            return
+        # http.client y no urllib: para colgar hace falta la conexión antes de que Ollama conteste.
+        # Tampoco usa el proxy del sistema.
+        address = urlsplit(self.url)
+        connection = HTTPConnection(address.hostname, address.port, timeout=TIMEOUT)
         try:
-            with _opener.open(request, timeout=TIMEOUT) as response:
+            try:
+                connection.connect()
+            except OSError as exc:
+                raise RuntimeError(_unreachable(self.url, exc)) from exc
+            cancel.on_cancel(lambda sock=connection.sock: _hang_up(sock))
+            connection.request("POST", "/api/chat", json.dumps(body).encode(),
+                               {"Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise RuntimeError(self._rejection(response.status, response.read()))
                 for line in response:
                     data = json.loads(line)
                     if "error" in data:
@@ -105,17 +130,18 @@ class OllamaLLM:
                     if data.get("done"):
                         self.truncated = data.get("done_reason") == "length"
                         return
-        except HTTPError as exc:
-            raise RuntimeError(self._rejection(exc)) from exc
-        except URLError as exc:
-            raise RuntimeError(_unreachable(self.url, exc)) from exc
         except (OSError, HTTPException, ValueError) as exc:
+            if cancel.cancelled:
+                return
             raise RuntimeError(f"Respuesta incompleta: se cortó la conexión con Ollama: {exc}") from exc
-        raise RuntimeError("Respuesta incompleta: Ollama la cortó antes de terminar.")
+        finally:
+            connection.close()
+        if not cancel.cancelled:
+            raise RuntimeError("Respuesta incompleta: Ollama la cortó antes de terminar.")
 
-    def _rejection(self, exc: HTTPError) -> str:
-        detail = exc.read().decode(errors="replace")
-        if exc.code == 404 and "not found" in detail:
+    def _rejection(self, status: int, body: bytes) -> str:
+        detail = body.decode(errors="replace")
+        if status == 404 and "not found" in detail:
             return (f"El modelo '{self.model_name}' no está descargado en Ollama. "
                     f"Descárgalo con: ollama pull {self.model_name}"
                     f"{_mismatch_hint(self.model_name)}")
@@ -123,7 +149,7 @@ class OllamaLLM:
             return (f"La pregunta, los documentos y el historial no caben en el límite de "
                     f"{self.num_ctx} tokens. Acorta la pregunta, empieza una conversación "
                     f"nueva o sube `contexto` en config.local.toml. Detalle: {detail}")
-        return f"Ollama rechazó la petición ({exc.code}): {detail}"
+        return f"Ollama rechazó la petición ({status}): {detail}"
 
 
 # Palabras (con el espacio que Qwen les une delante), tramos de espacios y símbolos sueltos.
