@@ -73,6 +73,8 @@ class ProjectRetriever:
         self._files: dict[str, str | None] = {}
         self.requested: str | None = None  # el archivo pedido, si tiene algo que enseñar
         self.notices: list[str] = []  # lo que conviene contar de la última búsqueda
+        # Se llama antes de cada archivo; si lanza, se deja de leer.
+        self.before_each_file = lambda: None
 
     def search_hybrid(self, question: str, limit: int = 20, filters: dict | None = None
                       ) -> list[RetrievalResult]:
@@ -139,7 +141,8 @@ class ProjectRetriever:
         if any(path in python for path in focus):
             graphs.append(DependencyGraph(python, self.root.name))
         if scripts:  # solo entonces: un proyecto puede tener miles de .json de datos
-            configs = read_files(self.root, [], CONFIG_EXTENSIONS)
+            configs = read_files(self.root, [], CONFIG_EXTENSIONS,
+                                 before_each_file=self.before_each_file)
             graphs.append(TypeScriptGraph({**configs, **self._files}, self.root))
         definitions, notes = {}, []
         for path, lines in focus.items():
@@ -180,11 +183,13 @@ class ProjectRetriever:
 
     def _read_chunks(self) -> list[dict]:
         code, prose = CodeSplitter(), RecursiveTextSplitter()
-        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS, self.file)
+        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS, self.file,
+                           self.before_each_file)
         self._files = files
         asked = self.file.relative_to(self.root).as_posix() if self.file else None
         chunks: dict[str, dict] = {}
         for source, text in files.items():
+            self.before_each_file()
             path = Path(source)
             suffix = path.suffix.lower()
             if text is None or (source.lower().endswith(".min.js") and source != asked):
@@ -215,8 +220,8 @@ def _language(path: str) -> str:
     return "python" if path.endswith(".py") else language_of(path)
 
 
-def read_files(root: Path, notices: list[str], extensions: set[str], file: Path | None = None
-               ) -> dict[str, str | None]:
+def read_files(root: Path, notices: list[str], extensions: set[str], file: Path | None = None,
+               before_each_file=lambda: None) -> dict[str, str | None]:
     """Los archivos del proyecto con esas extensiones, más el pedido: ruta relativa -> texto,
     o None si no se puede leer. Es la única puerta por la que se lee el proyecto."""
     paths = {p for p in _project_files(root, notices) if p.suffix.lower() in extensions
@@ -225,6 +230,7 @@ def read_files(root: Path, notices: list[str], extensions: set[str], file: Path 
         paths.add(file)
     files: dict[str, str | None] = {}
     for path in sorted(paths):
+        before_each_file()
         try:
             text = _read_text(root, path)
             files[path.resolve().relative_to(root).as_posix()] = text

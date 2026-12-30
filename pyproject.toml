@@ -7,6 +7,7 @@ dependencies = [
     "beautifulsoup4>=4.15.0",
     "bitsandbytes>=0.50.2",
     "certifi>=2022.12.7",
+    "fastapi>=0.170.7",
     "huggingface-hub>=2.4.0",
     "markdown-it-py>=4.2.0",
     "numpy>=2.4.6",
@@ -23,11 +24,13 @@ dependencies = [
     "tree-sitter-python>=0.25.0",
     "tree-sitter-typescript>=0.23.2",
     "urllib3>=2.8.0",
+    "uvicorn>=0.58.0",
 ]
 
 [project.scripts]
 preguntar = "src.cli:main"
 dependencias = "src.dependencies_cli:main"
+servir = "src.api.app:main"
 
 [build-system]
 requires = ["uv_build>=0.11,<0.12"]

@@ -259,6 +259,72 @@ JavaScript, y no se busca en ellos.
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
 
+## Preguntar desde otros programas (API local)
+
+``` bash
+uv run servir                 # http://127.0.0.1:8000; --puerto y --index-dir lo cambian
+```
+
+Solo escucha en este ordenador y rechaza las peticiones de páginas web ajenas. Mientras
+está abierto usa él el índice: ciérralo (Ctrl+C) antes de usar `preguntar` o
+`scripts.ingest` con los mismos manuales.
+
+| Petición | Qué hace |
+|---|---|
+| `GET /api/estado` | `{"motor", "modelo", "disponible", "detalle"}`: el modelo configurado, si se le puede preguntar y, en `detalle`, lo que conviene saber |
+| `POST /api/fragmentos` | Lo que encuentra la búsqueda, sin usar el modelo: `{"fragmentos": [{"archivo", "linea_inicial", "linea_final", "origen", "texto"}], "avisos": []}` |
+| `POST /api/preguntar` | La respuesta según se escribe, como Server-Sent Events |
+| `POST /api/dependencias` | De qué depende un archivo del proyecto y quién depende de él, sin usar el modelo ni el índice |
+
+Todos los `POST` van como `application/json`. `preguntar` y `fragmentos` reciben:
+
+``` json
+{
+  "pregunta": "¿Cómo se calcula el descuento?",
+  "modo": "consultor",
+  "proyecto": "C:/ruta/proyecto",
+  "archivo": "tienda/precios.py",
+  "historial": [{"pregunta": "...", "respuesta": "..."}]
+}
+```
+
+Solo `pregunta` es obligatoria. `proyecto` es la ruta completa de la carpeta y se lee
+con las mismas reglas que en la terminal; `archivo` necesita `proyecto`. Del historial
+entran los intercambios más recientes que quepan.
+
+`preguntar` emite estos eventos, cada uno con un JSON en `data`:
+
+| Evento | Datos | Cuándo |
+|---|---|---|
+| `aviso` | `{"texto"}` | Algo que conviene contar: sin manuales, sin fuentes, respuesta cortada, hay otra pregunta en marcha… |
+| `token` | `{"texto"}` | Cada trozo de la respuesta |
+| `fin` | `{"respuesta", "fuentes": [{"ref", "archivo", "linea_inicial", "linea_final", "origen"}]}` | No queda nada más; si antes hay un aviso de respuesta incompleta, el modelo llegó a su límite (`respuesta` en la configuración) |
+| `error` | `{"mensaje"}` | No se puede seguir; lo recibido hasta entonces está incompleto |
+
+`dependencias` recibe `{"proyecto", "archivo", "profundidad"}` (los dos primeros,
+obligatorios; `profundidad`, 1 o más, y sin ella se siguen todos los saltos) y devuelve lo
+mismo que enseña la orden `dependencias`:
+
+``` json
+{
+  "archivo": "tienda/precios.py",
+  "depende_de": [{"archivo": "tienda/iva.py", "distancia": 1}],
+  "dependen_de_el": [{"archivo": "tienda/pedidos.py", "distancia": 1}],
+  "externas": ["requests"],
+  "sin_resolver": [],
+  "dudosas": [],
+  "no_se_leen": [],
+  "avisos": []
+}
+```
+
+`origen` es `manual` o `proyecto`. Lo que está mal en la petición (pregunta vacía, carpeta
+o archivo que no valen) se responde antes de empezar, con el código 400 y `{"error"}`; las
+demás negativas (403, 404, 413, 415…) llevan la misma forma. El cuerpo puede ocupar hasta 2 MB.
+Las preguntas se contestan de una en una y por orden de llegada; si cortas la conexión, el
+modelo deja de generar. Si cierras el servidor con una respuesta a medias, espera 3 segundos
+y la acaba con un `error`.
+
 ## Medir un modelo
 
 Para saber si el modelo configurado es suficiente para trabajar, se le hacen 27
