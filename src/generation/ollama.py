@@ -93,6 +93,7 @@ class OllamaLLM:
                         cancel: Cancellation | None = None) -> Iterator[str]:
         """Si se cancela con `cancel`, deja de generar y acaba sin error."""
         cancel = cancel or Cancellation()
+        self.truncated = False
         body = {
             "model": self.model_name,
             "messages": messages,

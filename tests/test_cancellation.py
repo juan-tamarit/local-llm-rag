@@ -92,14 +92,17 @@ def endless(steps):
     """Un `generate` que solo acaba si se lo pide el criterio de parada."""
     def generate(input_ids, streamer, stopping_criteria, **options):
         streamer.put(input_ids)
+        output = [1]
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             time.sleep(0.01)
             steps.append(1)
             streamer.put(torch.tensor([7]))
+            output.append(7)
             if stopping_criteria(input_ids, None).all():
                 break
         streamer.end()
+        return torch.tensor([output])
     return generate
 
 
@@ -127,3 +130,32 @@ def test_un_fallo_del_modelo_de_transformers_no_deja_colgado_a_quien_espera():
         list(transformers_llm(generate).generate_stream(MESSAGES))
 
     assert "CUDA" not in str(failure.value)
+
+
+@pytest.mark.parametrize("new_tokens, truncated", [(3, True), (2, False)])
+def test_transformers_anota_si_el_streaming_llego_al_limite(new_tokens, truncated):
+    def generate(input_ids, streamer, **options):
+        streamer.put(input_ids)
+        streamer.end()
+        return torch.tensor([[1] + [7] * new_tokens])
+
+    llm = transformers_llm(generate)
+    llm.truncated = not truncated
+
+    list(llm.generate_stream(MESSAGES, max_new_tokens=3))
+
+    assert llm.truncated is truncated
+
+
+def test_ollama_no_arrastra_el_corte_de_la_respuesta_anterior():
+    server, cancel = SilentOllama("Ho"), Cancellation()
+    llm = OllamaLLM("m:1b", url=server.url)
+    llm.truncated = True
+    try:
+        stream = llm.generate_stream(MESSAGES, cancel=cancel)
+        next(stream)
+
+        assert llm.truncated is False
+        stream.close()
+    finally:
+        server.close()

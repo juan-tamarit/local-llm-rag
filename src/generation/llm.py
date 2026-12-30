@@ -42,7 +42,7 @@ class LLM:
             local_files_only=True,
         )
         self.model.eval()
-        self.truncated = False  # la última respuesta de generate() llegó al límite de tokens
+        self.truncated = False  # la última respuesta llegó al límite de tokens
         logger.info("Modelo %s cargado (VRAM asignada: %.2f GB)",
                     model_name, torch.cuda.memory_allocated() / 1024**3)
 
@@ -84,6 +84,7 @@ class LLM:
             self.tokenizer, skip_prompt=True, skip_special_tokens=True
         )
         abandoned = Event()
+        self.truncated = False
 
         def stop(input_ids, scores):  # se consulta tras cada token
             return torch.full((input_ids.shape[0],), abandoned.is_set() or cancel.cancelled,
@@ -97,7 +98,8 @@ class LLM:
         def _run():
             try:
                 with torch.inference_mode():
-                    self.model.generate(**kwargs)
+                    out = self.model.generate(**kwargs)
+                self.truncated = out.shape[1] - inputs["input_ids"].shape[1] >= max_new_tokens
             except Exception as exc:
                 failures.append(exc)
                 streamer.end()  # si no, quien lee esperaría para siempre
