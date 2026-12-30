@@ -233,6 +233,51 @@ igual y los dos tienen lo que se pide, se sigue el del proyecto.
 La salida es UTF-8. Si en Windows PowerShell 5.1 la rediriges o la encadenas y los
 acentos salen mal, ejecuta antes `[Console]::OutputEncoding = [Text.Encoding]::UTF8`.
 
+## Preguntar desde otros programas (API local)
+
+``` bash
+uv run servir                 # http://127.0.0.1:8000; --puerto y --index-dir lo cambian
+```
+
+Solo escucha en este ordenador y rechaza las peticiones de páginas web ajenas. Mientras
+está abierto usa él el índice: ciérralo (Ctrl+C) antes de usar `preguntar` o
+`scripts.ingest` con los mismos manuales.
+
+| Petición | Qué hace |
+|---|---|
+| `GET /api/estado` | `{"motor", "modelo", "disponible", "detalle"}`: el modelo configurado y, si no se le puede preguntar, por qué |
+| `POST /api/fragmentos` | Lo que encuentra la búsqueda, sin usar el modelo: `{"fragmentos": [{"archivo", "linea_inicial", "linea_final", "origen", "texto"}], "avisos": []}` |
+| `POST /api/preguntar` | La respuesta según se escribe, como Server-Sent Events |
+
+Los dos `POST` van como `application/json` con:
+
+``` json
+{
+  "pregunta": "¿Cómo se calcula el descuento?",
+  "modo": "consultor",
+  "proyecto": "C:/ruta/proyecto",
+  "archivo": "tienda/precios.py",
+  "historial": [{"pregunta": "...", "respuesta": "..."}]
+}
+```
+
+Solo `pregunta` es obligatoria. `proyecto` es la ruta completa de la carpeta y se lee
+con las mismas reglas que en la terminal; `archivo` necesita `proyecto`. Del historial
+entran los intercambios más recientes que quepan.
+
+`preguntar` emite estos eventos, cada uno con un JSON en `data`:
+
+| Evento | Datos | Cuándo |
+|---|---|---|
+| `aviso` | `{"texto"}` | Algo que conviene contar: sin manuales, sin fuentes, hay otra pregunta en marcha… |
+| `token` | `{"texto"}` | Cada trozo de la respuesta |
+| `fin` | `{"respuesta", "fuentes": [{"ref", "archivo", "linea_inicial", "linea_final", "origen"}]}` | La respuesta ha terminado bien |
+| `error` | `{"mensaje"}` | No se puede seguir; lo recibido hasta entonces está incompleto |
+
+`origen` es `manual` o `proyecto`. Lo que está mal en la petición (pregunta vacía, carpeta
+o archivo que no valen) se responde antes de empezar, con el código 400 y `{"error"}`.
+Las preguntas se contestan de una en una; si cortas la conexión, el modelo deja de generar.
+
 ## Medir un modelo
 
 Para saber si el modelo configurado es suficiente para trabajar, se le hacen 27

@@ -596,6 +596,8 @@ Se utilizará una API REST para las operaciones generales del sistema.
 
 Para la generación de respuestas se utilizará Server-Sent Events (SSE), permitiendo transmitir progresivamente el contenido generado por el modelo al cliente.
 
+**Implementado (#14):** `uv run servir` (FastAPI + uvicorn, `src/api/`) atiende en `127.0.0.1` las preguntas en streaming, los fragmentos y el estado, sin páginas de documentación interactiva porque cargan archivos de internet. No concede permisos CORS: una web servida desde otro origen necesitará que se decida cómo llega a la API. Proyectos, conversaciones y documentos siguen pendientes.
+
 ### 8.3. Desacoplamiento e integración con clientes externos
 
 La API se diseñará independientemente de la aplicación web, de manera que cualquier cliente compatible con sus contratos pueda utilizar el sistema.
@@ -675,7 +677,7 @@ El flujo principal del sistema será:
 | Fusión de resultados | Reciprocal Rank Fusion (RRF) |
 | Reranking | No incluido inicialmente; etapa opcional futura |
 | Evaluación | Implementación propia en `src/evaluation/` (métricas, dataset, runner); Ragas / DeepEval no incorporados |
-| Backend API | FastAPI |
+| Backend API | FastAPI + uvicorn |
 | Frontend | React + Vite |
 | Comunicación | REST + Server-Sent Events (SSE) |
 
@@ -897,7 +899,7 @@ Las pruebas técnicas de carga e inferencia de los modelos anteriores se conserv
 | 4 | Recuperación y fusión (BM25 + RRF) | Completada |
 | 5 | Generación y gestión del contexto | Completada |
 | 6 | Evaluación | En curso |
-| 7 | API backend (FastAPI) | Pendiente |
+| 7 | API backend (FastAPI) | En curso |
 | 8 | Interfaz web (React + Vite) | Pendiente |
 
 El detalle de cada fase se mantiene en `PLAN_IMPLEMENTACION.md`.
