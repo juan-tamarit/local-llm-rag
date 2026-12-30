@@ -1,4 +1,4 @@
-"""Sirve el asistente en este ordenador: preguntas, fragmentos y estado por HTTP.
+"""Sirve el asistente en este ordenador: preguntas, fragmentos, dependencias y estado por HTTP.
 
     uv run servir
 """
@@ -15,11 +15,13 @@ import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StringConstraints,
+                      field_validator, model_validator)
 from starlette.datastructures import Headers
 
 from src.api import service
 from src.asking import MODES
+from src.dependencies_cli import gather
 from src.generation.base import Cancellation, Exchange
 from src.index_access import DEFAULT_INDEX_DIR, IndexUnavailableError
 from src.project import ProjectRetriever, UnreadableFile
@@ -30,6 +32,16 @@ HOST = "127.0.0.1"
 LOCAL_NAMES = {HOST, "localhost"}
 UNEXPECTED = "Error inesperado. El detalle está en la consola del servidor."
 NO_MEMORY = "La gráfica se ha quedado sin memoria. Elige un modelo más pequeño."
+
+
+def _absolute(folder: str) -> str:
+    # Una ruta relativa se resolvería desde la carpeta del servidor, que quien llama no ve.
+    if not Path(folder).is_absolute():
+        raise ValueError("`proyecto` debe ser la ruta completa de la carpeta.")
+    return folder
+
+
+Folder = Annotated[str, AfterValidator(_absolute)]
 
 
 class _Model(BaseModel):
@@ -44,7 +56,7 @@ class Turn(_Model):
 class Question(_Model):
     pregunta: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100_000)]
     modo: Literal["consultor", "programador"] = "consultor"
-    proyecto: str | None = None
+    proyecto: Folder | None = None
     archivo: str | None = Field(None, min_length=1)
     historial: list[Turn] = []
 
@@ -54,14 +66,6 @@ class Question(_Model):
         if not question:
             raise ValueError("La pregunta está vacía.")
         return question
-
-    @field_validator("proyecto")
-    @classmethod
-    def absolute(cls, folder: str | None) -> str | None:
-        # Una ruta relativa se resolvería desde la carpeta del servidor, que quien llama no ve.
-        if folder is not None and not Path(folder).is_absolute():
-            raise ValueError("`proyecto` debe ser la ruta completa de la carpeta.")
-        return folder
 
     @model_validator(mode="after")
     def file_needs_project(self):
@@ -75,6 +79,37 @@ class Question(_Model):
             return None
         root = Path(self.proyecto)
         return ProjectRetriever(root, root / self.archivo if self.archivo else None)
+
+
+class DependenciesQuery(_Model):
+    proyecto: Folder
+    archivo: str = Field(min_length=1)
+    profundidad: int | None = None
+
+    @field_validator("profundidad")
+    @classmethod
+    def at_least_one(cls, depth: int | None) -> int | None:
+        if depth is not None and depth < 1:
+            raise ValueError("`profundidad` debe ser 1 o más.")
+        return depth
+
+
+def _dependencies(query: DependenciesQuery) -> dict:
+    root = Path(query.proyecto).resolve()
+    # Unida a la carpeta: si no está ahí, no se busca en la del servidor.
+    report = gather(root, root / query.archivo, query.profundidad)
+    return {"archivo": report.file,
+            "depende_de": _levels(report.dependencies),
+            "dependen_de_el": _levels(report.dependents),
+            "externas": report.direct.external,
+            "sin_resolver": report.direct.unresolved,
+            "dudosas": report.direct.ambiguous,
+            "no_se_leen": report.direct.unread,
+            "avisos": report.notices}
+
+
+def _levels(files: list[tuple[str, int]]) -> list[dict]:
+    return [{"archivo": path, "distancia": level} for path, level in files]
 
 
 def create_app(index_dir: Path = DEFAULT_INDEX_DIR) -> FastAPI:
@@ -97,6 +132,10 @@ def create_app(index_dir: Path = DEFAULT_INDEX_DIR) -> FastAPI:
     @app.post("/api/fragmentos")
     def fragments(body: Question):
         return assistant.fragments(body.pregunta, body.retriever())
+
+    @app.post("/api/dependencias")
+    def dependencies(body: DependenciesQuery):
+        return _dependencies(body)
 
     @app.post("/api/preguntar")
     def ask(body: Question):

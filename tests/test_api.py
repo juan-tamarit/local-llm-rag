@@ -456,3 +456,82 @@ def test_it_only_listens_on_this_computer(monkeypatch):
     api.main(["--puerto", "8765"])
 
     assert calls[0]["host"] == "127.0.0.1" and calls[0]["port"] == 8765
+
+
+@pytest.fixture
+def linked(tmp_path):
+    """Un proyecto con un import de cada clase, en los dos sentidos."""
+    files = {
+        "a.py": "import requests\nfrom pkg.b import f, nada\nfrom pkg.falta import x\n"
+                "from pkg import secrets\nimport json\n",
+        "json.py": "def propio(): pass\n",
+        "pkg/__init__.py": "",
+        "pkg/b.py": "from pkg.c import g\ndef f(): g()\n",
+        "pkg/c.py": "def g(): pass\n",
+        "pkg/secrets.py": "CLAVE = 1\n",
+        "usa.py": "from a import f\n",
+        "roto.py": "def (:\n",
+        "notas.md": "nada\n",
+    }
+    folder = tmp_path / "enlazado"
+    for name, text in files.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    return folder
+
+
+def test_dependencies_are_given_as_data_without_model_or_index(client, monkeypatch, linked):
+    monkeypatch.setattr(engine, "load_generator", lambda: pytest.fail("no hace falta el modelo"))
+    monkeypatch.setattr(api.service, "open_index", lambda *a: pytest.fail("ni el índice"))
+
+    response = client.post("/api/dependencias",
+                           json={"proyecto": str(linked), "archivo": "a.py"})
+
+    assert response.status_code == 200, response.text
+    found = response.json()
+    assert found.pop("avisos") == [
+        "roto.py no se puede analizar (errores de sintaxis o código demasiado anidado): "
+        "de él solo se siguen los import de una línea."]
+    assert found == {
+        "archivo": "a.py",
+        "depende_de": [{"archivo": "json.py", "distancia": 1},
+                       {"archivo": "pkg/b.py", "distancia": 1},
+                       {"archivo": "pkg/c.py", "distancia": 2}],
+        "dependen_de_el": [{"archivo": "usa.py", "distancia": 1}],
+        "externas": ["requests"],
+        "sin_resolver": ["nada (no está definido en pkg/b.py)", "pkg.falta"],
+        "dudosas": [],
+        "no_se_leen": ["pkg/secrets.py"],
+    }
+
+
+def test_depth_limits_how_far_dependencies_are_followed(client, linked):
+    found = client.post("/api/dependencias", json={
+        "proyecto": str(linked), "archivo": "pkg/c.py", "profundidad": 1}).json()
+
+    assert found["dependen_de_el"] == [{"archivo": "pkg/b.py", "distancia": 1}]
+
+
+@pytest.mark.parametrize("body, message", [
+    ({"archivo": "a.py"}, "proyecto"),
+    ({"proyecto": "{p}"}, "archivo"),
+    ({"proyecto": "relativa", "archivo": "a.py"}, "ruta completa"),
+    ({"proyecto": "{p}/no-existe", "archivo": "a.py"}, "No es una carpeta"),
+    ({"proyecto": "{p}", "archivo": "a.py", "profundidad": 0}, "1 o más"),
+    ({"proyecto": "{p}", "archivo": "a.py", "profundidad": -3}, "1 o más"),
+    ({"proyecto": "{p}", "archivo": "no.py"}, "No se puede leer"),
+    ({"proyecto": "{p}", "archivo": "../fuera.py"}, "fuera de la carpeta"),
+    ({"proyecto": "{p}", "archivo": "pkg/secrets.py"}, "secretos"),
+    ({"proyecto": "{p}", "archivo": "notas.md"}, "archivos .py"),
+    ({"proyecto": "{p}", "archivo": "pkg"}, "no es un archivo"),
+])
+def test_dependencies_of_what_cannot_be_followed_are_explained(client, linked, body, message):
+    (linked.parent / "fuera.py").write_text("x = 1", encoding="utf-8")
+    if "proyecto" in body:
+        body = {**body, "proyecto": body["proyecto"].replace("{p}", linked.as_posix())}
+
+    response = client.post("/api/dependencias", json=body)
+
+    assert response.status_code == 400, response.text
+    assert message in response.json()["error"]
