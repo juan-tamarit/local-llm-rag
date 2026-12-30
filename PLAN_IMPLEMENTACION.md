@@ -257,6 +257,8 @@ Decisión de arquitectura definitiva:
 * **Ubicación:** `src/api/`.
 * **Tecnologías:** FastAPI, REST y Server-Sent Events (SSE).
 * **Entrada disponible de la Fase 5:** `RAGGenerator.answer()` y `RAGGenerator.answer_stream()` (emite `("token", str)` y `("done", GenerationResult)`). El modo local de Qdrant admite un único proceso, y `generate_stream` es un generador síncrono: habrá que ejecutarlo fuera del bucle de eventos de FastAPI.
+* **Hecho (#14):** preguntas en streaming, fragmentos y dependencias sin modelo y estado (`uv run servir`), con la misma búsqueda y los mismos avisos que la terminal. Formato en el README.
+* **Pendiente:** la gestión de documentos y el cambio de modelo desde la API.
 * **Gestión de documentos (v1, colección general):** endpoints para subir o reemplazar, listar (con su número de chunks) y borrar documentos, con ingesta en segundo plano y estado de progreso (embeber en CPU cuesta unos 40 ms por chunk). La API será el único proceso que abra `VectorStore` y tras cada alta o baja llamará a `HybridRetriever.refresh()`. Reutiliza `sync_library` y `VectorStore.list_documents()`.
 * **Resultado:** API capaz de gestionar solicitudes y coordinar el acceso al motor RAG.
 

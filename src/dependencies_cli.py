@@ -1,10 +1,21 @@
 """De qué depende un archivo Python del proyecto y quién depende de él, sin usar el modelo."""
 import argparse
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-from src.dependencies import DependencyGraph
+from src.dependencies import DependencyGraph, Imports
 from src.project import read_files, resolve_file
+
+
+@dataclass
+class Report:
+    """Todo lo que se sabe de las dependencias de un archivo."""
+    file: str
+    dependencies: list[tuple[str, int]]  # (archivo, a cuántos saltos)
+    dependents: list[tuple[str, int]]
+    direct: Imports
+    notices: list[str]
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -21,37 +32,45 @@ def main(argv: list[str] | None = None) -> None:
         parser.error("--profundidad debe ser 1 o más")
     try:
         _show(args.proyecto.resolve(), args.archivo, args.profundidad)
-    except (RuntimeError, OSError) as exc:
+    except (RuntimeError, ValueError, OSError) as exc:
         sys.exit(f"Error: {exc}")
     except KeyboardInterrupt:
         sys.exit("Cancelado.")
 
 
-def _show(root: Path, file: Path, depth: int | None) -> None:
+def gather(root: Path, file: Path, depth: int | None = None) -> Report:
+    """Reúne los datos sin usar el modelo ni imprimir; `root`, ya resuelta."""
     if not root.is_dir():
-        sys.exit(f"Error: No es una carpeta: {root}")
+        raise ValueError(f"No es una carpeta: {root}")
     path = resolve_file(root, file)
     if path.suffix.lower() != ".py":
-        sys.exit("Error: solo se siguen las dependencias de archivos .py.")
+        raise ValueError("solo se siguen las dependencias de archivos .py.")
     name = path.relative_to(root).as_posix()
     notices: list[str] = []
     graph = DependencyGraph(read_files(root, notices, {".py"}, path), root.name)
     direct = graph.imports(name)
-    print(name)
-    _print_levels("Depende de", graph.dependencies(name, depth))
-    _print_levels("Dependen de él", graph.dependents(name, depth))
+    dependencies, dependents = graph.dependencies(name, depth), graph.dependents(name, depth)
+    notices += [f"{p} no se puede analizar (errores de sintaxis o código demasiado anidado): "
+                "de él solo se siguen los import de una línea."
+                for p in sorted(graph.broken)]
+    notices += [f"{p} tiene import dudosos ({', '.join(names)}): puede depender de más archivos."
+                for p, names in sorted(graph.ambiguous.items()) if p != name]
+    return Report(name, dependencies, dependents, direct, notices)
+
+
+def _show(root: Path, file: Path, depth: int | None) -> None:
+    report = gather(root, file, depth)
+    direct = report.direct
+    print(report.file)
+    _print_levels("Depende de", report.dependencies)
+    _print_levels("Dependen de él", report.dependents)
     for title, names in (("Fuera del proyecto o no encontradas (no se leen)", direct.external),
                          ("Sin resolver", direct.unresolved),
                          ("Dudosas, pueden ser más de una cosa (no se siguen)", direct.ambiguous),
                          ("Del proyecto, pero no se leen", direct.unread)):
         if names:
             print(f"{title}: {', '.join(names)}")
-    notices += [f"{p} no se puede analizar (errores de sintaxis o código demasiado anidado): "
-                "de él solo se siguen los import de una línea."
-                for p in sorted(graph.broken)]
-    notices += [f"{p} tiene import dudosos ({', '.join(names)}): puede depender de más archivos."
-                for p, names in sorted(graph.ambiguous.items()) if p != name]
-    for notice in notices:
+    for notice in report.notices:
         print(f"Aviso: {notice}", file=sys.stderr)
 
 

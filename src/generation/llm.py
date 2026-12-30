@@ -1,7 +1,7 @@
 # src/generation/llm.py
 from __future__ import annotations
 import logging
-from threading import Thread
+from threading import Event, Thread
 from typing import Iterator
 
 import torch
@@ -9,10 +9,12 @@ from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     BitsAndBytesConfig,
+    StoppingCriteriaList,
     TextIteratorStreamer,
 )
 
 from src.model_paths import generator_model, local_model_path
+from .base import Cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +42,7 @@ class LLM:
             local_files_only=True,
         )
         self.model.eval()
-        self.truncated = False  # la última respuesta de generate() llegó al límite de tokens
+        self.truncated = False  # la última respuesta llegó al límite de tokens
         logger.info("Modelo %s cargado (VRAM asignada: %.2f GB)",
                     model_name, torch.cuda.memory_allocated() / 1024**3)
 
@@ -71,17 +73,36 @@ class LLM:
         return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
 
     def generate_stream(self, messages: list[dict], max_new_tokens: int = 512,
-                        temperature: float = 0.0) -> Iterator[str]:
+                        temperature: float = 0.0,
+                        cancel: Cancellation | None = None) -> Iterator[str]:
+        """Si se cancela con `cancel` o se cierra el generador, el modelo deja de generar."""
+        cancel = cancel or Cancellation()
+        if cancel.cancelled:
+            return
         inputs = self._inputs(messages)
         streamer = TextIteratorStreamer(
             self.tokenizer, skip_prompt=True, skip_special_tokens=True
         )
+        abandoned = Event()
+        self.truncated = False
+
+        def stop(input_ids, scores):  # se consulta tras cada token
+            return torch.full((input_ids.shape[0],), abandoned.is_set() or cancel.cancelled,
+                              dtype=torch.bool, device=input_ids.device)
+
         kwargs = dict(**inputs, streamer=streamer,
+                      stopping_criteria=StoppingCriteriaList([stop]),
                       **self._gen_kwargs(max_new_tokens, temperature))
+        failures: list[Exception] = []
 
         def _run():
-            with torch.inference_mode():
-                self.model.generate(**kwargs)
+            try:
+                with torch.inference_mode():
+                    out = self.model.generate(**kwargs)
+                self.truncated = out.shape[1] - inputs["input_ids"].shape[1] >= max_new_tokens
+            except Exception as exc:
+                failures.append(exc)
+                streamer.end()  # si no, quien lee esperaría para siempre
 
         thread = Thread(target=_run, daemon=True)
         thread.start()
@@ -89,4 +110,10 @@ class LLM:
             for piece in streamer:
                 yield piece
         finally:
+            abandoned.set()
             thread.join()
+        if failures:
+            logger.error("El modelo ha fallado al generar", exc_info=failures[0])
+            raise RuntimeError(
+                "El modelo ha fallado a mitad de la respuesta; puede que la gráfica se haya "
+                "quedado sin memoria. El detalle está en la consola.") from failures[0]
