@@ -287,9 +287,10 @@ def test_folder_without_init_does_not_hide_a_real_package(folder):
     ("alembic/env.py", "from alembic import context", "alembic"),
     ("alembic/env.py", "import alembic", "alembic"),
     ("docker/build.py", "from docker.errors import NotFound", "docker"),
+    ("docker/build.py", "import docker\ndocker.from_env()", "docker"),
     ("platform/x.py", "from platform import system", "platform"),
     ("app/utils/x.py", "import logging", "logging"),
-], ids=["nombre de la carpeta", "import simple", "submódulo", "estándar", "dentro de un paquete"])
+], ids=["nombre de la carpeta", "import simple", "submódulo", "atributo", "estándar", "dentro de un paquete"])
 def test_folder_without_init_does_not_hide_what_is_outside(file, statement, name):
     files = {file: f"{statement}\n"}
     if file.startswith("app"):
@@ -523,7 +524,9 @@ def test_a_file_in_a_folder_above_does_not_hide_a_library(files, statement):
 
     assert signatures(files, "app/api/rutas.py") == []
     assert not found.unresolved and not found.files
-    assert found.external in ([], [name])
+    # Una carpeta sin __init__.py que no tiene lo que se pide no llega a ser una duda.
+    assert (found.external, found.ambiguous) == (
+        ([name], []) if "app/redis/x.py" in files else ([], [name]))
 
 
 def test_doubtful_imports_are_named_as_such(tmp_path, capsys):
@@ -550,6 +553,171 @@ def test_a_file_next_to_the_code_with_a_stdlib_name_is_not_certain(folder):
     assert_silent({f"{folder}logging.py": "def getLogger(): pass\n",
                    f"{folder}rutas.py": "from logging import getLogger\ngetLogger()\n"},
                   f"{folder}rutas.py")
+
+
+REDIS = "from redis import Redis\ncliente = Redis()\n"
+
+
+@pytest.mark.parametrize("init", [{}, {"app/__init__.py": ""}], ids=["sin __init__", "paquete"])
+@pytest.mark.parametrize("neighbour, statement", [
+    ({"app/celery.py": "from celery import Celery\napp = Celery()\n"},
+     "from celery import shared_task"),
+    ({"app/redis.py": "def conectar(): pass\n"}, "from redis import Redis"),
+    ({"app/redis.py": "def conectar(): pass\n"}, "import redis\nredis.Redis()"),
+    ({"app/redis.py": "def conectar(): pass\n"}, "import redis as r\nr.Redis()"),
+    ({"app/redis.py": "def conectar(): pass\n"}, "from redis.asyncio import Redis"),
+    ({"app/redis.py": "def conectar(): pass\n"}, "from redis import *\nRedis()"),
+    ({"app/redis.py": REDIS}, "from redis import Redis\nRedis()"),
+    ({"app/redis.py": REDIS}, "import redis"),
+    ({"app/redis/__init__.py": REDIS}, "from redis import Redis\nRedis()"),
+    ({"src/redis.py": "def conectar(): pass\n"}, "from redis import Redis"),
+    ({"redis.py": REDIS}, "from redis import Redis\nRedis()"),
+    ({"redis.py": "def conectar(): pass\n"}, "from redis.asyncio import Redis"),
+    ({"app/redis.py": "from externo import *\n"}, "from redis import Redis"),
+    ({"app/redis.py": "def f():\n    Redis = 1\n"}, "from redis import Redis"),
+], ids=["celery", "from", "import", "alias", "submódulo", "todo", "la envuelve", "la envuelve, import",
+        "la envuelve, paquete", "en src", "la envuelve, en la raíz", "submódulo, en la raíz",
+        "estrella", "nombre local"])
+def test_a_neighbour_without_what_is_asked_may_be_a_library(init, neighbour, statement):
+    assert_silent({**init, **neighbour, "app/main.py": statement}, "app/main.py")
+    assert tree({**init, **neighbour, "app/main.py": statement}).imports("app/main.py").ambiguous
+
+
+@pytest.mark.parametrize("statement", ["from celery import Celery", "import celery",
+                                       "from celery.schedules import crontab"])
+@pytest.mark.parametrize("folder", ["", "app/", "src/"])
+def test_a_module_that_imports_its_own_name_wants_the_library(statement, folder):
+    found = tree({f"{folder}celery.py": statement}).imports(f"{folder}celery.py")
+
+    assert found.external == ["celery"]
+    assert not found.unresolved and not found.ambiguous
+
+
+def test_a_module_with_its_own_name_sees_the_one_in_the_root():
+    files = {"config.py": "def leer(): pass\n", "app/config.py": "from config import leer\n"}
+
+    assert tree(files).imports("app/config.py").files == ["config.py"]
+    assert_silent({**files, "app/config.py": "from config import otra\n"}, "app/config.py")
+
+
+@pytest.mark.parametrize("folder", ["src/", "app/"])
+@pytest.mark.parametrize("statement", ["from config import leer\nleer()",
+                                       "import config\nconfig.leer()"])
+def test_a_script_inside_a_package_sees_the_files_next_to_it(folder, statement):
+    files = {f"{folder}__init__.py": "", f"{folder}config.py": "def leer(): pass\n",
+             f"{folder}main.py": statement}
+
+    assert [path for path, _ in signatures(files, f"{folder}main.py")] == [f"{folder}config.py"]
+    assert tree(files).dependents(f"{folder}config.py") == [(f"{folder}main.py", 1)]
+
+
+@pytest.mark.parametrize("neighbour", [
+    "def iniciar():\n    global conexion\n    conexion = 1\n", "conexion = 1\ndef roto(:\n", None,
+], ids=["global", "sintaxis", "no se lee"])
+def test_a_neighbour_whose_names_are_not_plain_to_see(neighbour):
+    found = tree({"app/estado.py": neighbour, "app/main.py": "from estado import conexion\n"}
+                 ).imports("app/main.py")
+
+    assert found.files + found.unread == ["app/estado.py"]
+    assert not found.unresolved and not found.ambiguous
+
+
+def test_an_unused_import_inside_a_package_does_not_prove_which_one_it_is():
+    assert_silent({"app/__init__.py": "", "app/grpc/__init__.py": "",
+                   "app/grpc/servicio.py": "import grpc\n"}, "app/grpc/servicio.py")
+
+
+def test_code_in_the_root_sees_the_file_next_to_it():
+    services = {"src/config/__init__.py": "def leer(a): pass\n",
+                "web/src/config/__init__.py": "def leer(b): pass\n",
+                "main.py": "from config import leer\nleer()\n"}
+
+    assert [path for path, _ in signatures({**services, "config.py": "def leer(): pass\n"})
+            ] == ["config.py"]
+    assert_silent(services, "main.py")
+
+
+def test_code_and_tests_inside_a_folder_without_init():
+    files = {"backend/app/__init__.py": "", "backend/app/core/__init__.py": "from .modelos import *",
+             "backend/app/core/config.py": "def leer(): pass\n",
+             "backend/app/core/modelos.py": "def crear(): pass\ndef _oculta(): pass\n",
+             "backend/tests/test_x.py": "from app.core.config import leer\n"
+                                        "from app.core import crear\nleer(crear())\n",
+             "backend/tests/test_y.py": "from app.core import _oculta\n"}
+
+    assert [path for path, _ in signatures(files, "backend/tests/test_x.py")] == [
+        "backend/app/core/config.py", "backend/app/core/modelos.py"]
+    assert_silent(files, "backend/tests/test_y.py")
+
+
+@pytest.mark.parametrize("files, statement, shown", [
+    ({"config.py": "def leer(a): pass\n", "app/__init__.py": "", "app/config.py":
+      "def leer(b): pass\n"}, "from config import leer\nleer()", []),
+    ({"config.py": "def leer(a): pass\n", "app/config.py": "def otra(b): pass\n"},
+     "from config import leer\nleer()", ["config.py"]),
+    ({"config.py": "def otra(a): pass\n", "app/config.py": "def leer(b): pass\n"},
+     "import config\nconfig.leer()", ["app/config.py"]),
+    ({"src/tienda/precios.py": "def f(): pass\n", "app/tienda/otra.py": ""},
+     "from tienda import precios\nprecios.f()", ["src/tienda/precios.py"]),
+    ({"tienda/__init__.py": "", "app/tienda/precios.py": "def f(): pass\n"},
+     "from tienda.precios import f\nf()", ["app/tienda/precios.py"]),
+], ids=["los dos", "solo la raíz", "solo el de al lado", "carpetas sin __init__",
+        "paquete sin el submódulo"])
+def test_between_two_places_only_the_one_that_has_what_is_asked(files, statement, shown):
+    files = {**files, "app/main.py": statement}
+
+    assert [path for path, _ in signatures(files, "app/main.py")] == shown
+    assert bool(tree(files).imports("app/main.py").ambiguous) == (not shown)
+
+
+@pytest.mark.parametrize("folder, root_name", [("tienda/", ""), ("", "tienda")])
+@pytest.mark.parametrize("init, shown", [
+    ("from .tienda import abrir\n", ["tienda.py"]), ("def abrir(): pass\n", ["__init__.py"]),
+    ("", ["tienda.py"]),
+], ids=["reexporta", "define", "vacío"])
+def test_a_module_named_like_its_package(folder, root_name, init, shown):
+    graph = DependencyGraph({
+        f"{folder}__init__.py": init, f"{folder}tienda.py": "def abrir(): pass\n",
+        f"{folder}caja.py": "from tienda import abrir\nabrir()\n"}, root_name)
+
+    assert [d.path for d in graph.used_definitions(f"{folder}caja.py")] == [
+        f"{folder}{name}" for name in shown]
+
+
+def test_a_root_file_with_a_stdlib_name_is_not_certain_from_a_folder():
+    files = {"logging.py": "def propia(): pass\n", "main.py": "from logging import getLogger\n",
+             "app/main.py": "from logging import getLogger\n"}
+
+    assert tree(files).imports("main.py").unresolved
+    assert_silent(files, "app/main.py")
+
+
+@pytest.mark.parametrize("path", ["src/tienda/caja.py", "tests/test_x.py", "tools/x.py"])
+def test_what_a_package_in_src_does_not_have_is_missing(path):
+    files = {"src/tienda/__init__.py": "def f(): pass\n",
+             path: "from tienda import f, inventada\nf()\n"}
+
+    assert [p for p, _ in signatures(files, path)] == ["src/tienda/__init__.py"]
+    assert tree(files).imports(path).unresolved == [
+        "inventada (no está definido en src/tienda/__init__.py)"]
+
+
+@pytest.mark.parametrize("files, path", [
+    ({"a/src/telegram/__init__.py": ""}, "b/bot.py"),
+    ({"src/telegram/__init__.py": ""}, "src/bot.py"),
+    ({"src/__init__.py": "", "src/telegram/__init__.py": ""}, "tests/test_bot.py"),
+], ids=["otro servicio", "dentro de src", "src es un paquete"])
+def test_a_package_in_src_is_not_always_certain(files, path):
+    assert_silent({**files, path: "from telegram import Bot\n"}, path)
+
+
+def test_star_import_depends_on_the_submodules_in_all():
+    files = {"pkg/__init__.py": "__all__ = ['precios', 'nada']\n", "pkg/precios.py": "",
+             "main.py": "from pkg import *\n"}
+
+    found = tree(files).imports("main.py")
+
+    assert set(found.files) == {"pkg/__init__.py", "pkg/precios.py"} and not found.unresolved
 
 
 @pytest.mark.parametrize("init", [
@@ -594,6 +762,7 @@ AFTER = "try:\n    from {0} import *\nexcept ImportError:\n    from b import f\n
       "c.py": "if x:\n    def f(c): pass\n"}, []),
     ({"main.py": "from a import f\nif x:\n    from b import *\nf()\n"}, []),
     ({"main.py": "from a import f\nif x:\n    from vacio import *\nf()\n"}, ["def f(a):"]),
+    ({"main.py": "from a import f\nfrom b import *\nif x:\n    from a import f\nf()\n"}, []),
     ({"main.py": "if x:\n    from b import f\nfrom a import *\nif y:\n    from b import f\n"
                  "f()\n"}, []),
     ({"main.py": "from a import *\nfrom grande import *\nf()\n", "grande.py": None}, []),
@@ -611,7 +780,8 @@ AFTER = "try:\n    from {0} import *\nexcept ImportError:\n    from b import f\n
 ], ids=["nonlocal", "nonlocal que reasigna", "global de otra función", "global con import condicional",
         "alternativa tras estrella",
         "alternativa tras estrella externa", "estrella sin el nombre", "estrella condicional dentro",
-        "estrella condicional", "estrella condicional sin el nombre", "estrella entre dos",
+        "estrella condicional", "estrella condicional sin el nombre", "estrella antes del condicional",
+        "estrella entre dos",
         "estrella ilegible", "estrella opaca", "ilegible antes", "clase condicional", "del",
         "alternativa None", "alternativa None reexportada"])
 def test_doubtful_bindings(files, shown):

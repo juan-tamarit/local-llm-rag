@@ -36,7 +36,8 @@ class Imports:
 
 class Symbol(NamedTuple):
     """Lo que significa un nombre. `kind`: "definition" (en `path`), "module", "import" (es
-    `module.name`, aún sin seguir), "missing" o "unknown" (no se puede saber)."""
+    `module.name`, aún sin seguir), "missing", "unknown" (existe, pero no se sabe qué es) o
+    "hidden" (nada de lo que se ve lo liga, pero puede existir)."""
     kind: str
     path: str = ""
     module: str = ""
@@ -45,7 +46,7 @@ class Symbol(NamedTuple):
 
 
 UNKNOWN = Symbol("unknown")
-HIDDEN = Symbol("hidden")  # nada de lo que se ve lo liga, pero puede existir
+HIDDEN = Symbol("hidden")
 MISSING = Symbol("missing")
 
 
@@ -135,6 +136,10 @@ class DependencyGraph:
         self._tables: dict[str, Names | None] = {}
         self._public: dict[str, set[str] | None] = {}
         self._found: dict[tuple[str, str], Symbol | None] = {}
+        self._bound: dict[str, set[str]] = {}
+        self._used: dict[str, dict[str, set[str]]] = {}
+        self._imports: dict[str, list[ast.Import | ast.ImportFrom]] = {}
+        self._wrappers: dict[str, bool] = {}
         self._lines: dict[str, list[str]] = {}
         # Módulo ("tienda/precios") -> archivo; None en las carpetas sin __init__.py.
         self._modules: dict[str, str | None] = {}
@@ -158,18 +163,21 @@ class DependencyGraph:
         for node in self._import_nodes(path):
             if isinstance(node, ast.Import):
                 for alias in node.names:
-                    target = self._resolve(path, alias.name, 0)
+                    target = self._resolve(path, alias)
                     if target.module is None or not self._modules.get(target.module):
                         self._add_missing(found, target)
                     else:
                         self._add_file(found, path, target.module)
                 continue
-            target = self._resolve(path, node.module or "", node.level)
+            target = self._resolve(path, node)
             if target.module is None:
                 self._add_missing(found, target)
                 continue
             file = self._modules.get(target.module)
             for alias in node.names:
+                if alias.name == "*":
+                    for submodule in self._star_submodules(target.module):
+                        self._add_file(found, path, submodule)
                 symbol = None if alias.name == "*" else self._lookup(target.module, alias.name)
                 if symbol and symbol.kind == "module" and symbol.module == _join(
                         target.module, alias.name):
@@ -217,66 +225,171 @@ class DependencyGraph:
 
     # --- a qué se refiere un import ---
 
-    def _resolve(self, path: str, dotted: str, level: int) -> Target:
-        parts = dotted.split(".") if dotted else []
-        label = "." * level + dotted
+    def _resolve(self, path: str, node: ast.alias | ast.ImportFrom) -> Target:
+        """Qué se decide con los candidatos a ser lo que importa `node` (`import a.b` o `from a.b
+        import c`): se sigue el único que tiene lo que se pide y solo se niega lo que se busca en
+        un sitio seguro; lo demás es dudoso."""
         folders = path.split("/")[:-1]
+        dotted, level = (node.name, 0) if isinstance(node, ast.alias) else (
+            node.module or "", node.level)
+        label = "." * level + dotted
+        first, *rest = dotted.split(".")
         if level:
             if level - 1 > len(folders):
                 return Target(None, label, internal=True)
-            module = "/".join(folders[:len(folders) - level + 1] + parts)
-            known = not module or module in self._modules
-            return Target(module if known else None, label, internal=True)
-        if parts[0] in sys.builtin_module_names:
+            return self._inside(_join(*folders[:len(folders) - level + 1], first, *rest), label)
+        if first in sys.builtin_module_names:
             return Target(None, label)
-        # Python busca en la carpeta desde la que se ejecuta (la del archivo o la que contiene
-        # su paquete), en la raíz y en `src`; las de más arriba, solo según cómo se ejecute.
-        own = ["/".join(folders[:depth]) for depth in range(len(folders), 0, -1)]
-        outside_packages = [b for b in own if not self._in_package(b)]
-        near, above = outside_packages[:1], outside_packages[1:]
-        stdlib = parts[0] in sys.stdlib_module_names
-        roots = [] if stdlib and "" in self._packages else [""]
-        sources = [b for b in self._source_folders if not self._in_package(b)]
+        candidates = self._candidates(path, node, first, rest)
+        if not candidates:
+            return Target(None, label)
+        stdlib = first in sys.stdlib_module_names
+        nearest = candidates[0]
+        only = len(candidates) == 1 or (not folders and self._is_root_module(nearest))
+        if only and self._is_certain(nearest, folders):
+            may_be_library = (stdlib or path.endswith(f"/{first}.py")
+                              or (rest and nearest not in self._packages)
+                              or self._wraps_library(nearest, first))
+            if not folders or not may_be_library:
+                return self._inside(_join(nearest, *rest), label)
+        fitting = [c for c in candidates if self._has_asked(path, node, c, rest)]
+        # `tienda/tienda.py` no hace dudar de `tienda` si el paquete ya tiene lo que se pide.
+        fitting = [c for c in fitting if not any(
+            c != outer and (not outer or c.startswith(f"{outer}/")) for outer in fitting)]
+        if len(fitting) == 1 and not self._wraps_library(fitting[0], first) and (
+                not stdlib or self._is_root_module(fitting[0])):
+            return Target(_join(fitting[0], *rest), label)
+        return Target(None, label, ambiguous=True)
 
-        def search(holds) -> list[str]:
-            """Las carpetas donde se encontraría; más de una si no se sabe cuál."""
-            found = [base for base in near + roots if holds(base)][:1]
-            if found:
-                return found
-            found = [base for base in sources if holds(base)]
+    def _inside(self, module: str, label: str) -> Target:
+        known = not module or module in self._modules
+        return Target(module if known else None, label, internal=not known)
+
+    def _candidates(self, path: str, node: ast.alias | ast.ImportFrom, first: str,
+                    rest: list[str]) -> list[str]:
+        """Los módulos del proyecto que pueden ser `first`, se ejecute desde donde se ejecute: los
+        que están en la carpeta del código, en las de más arriba o en el `src` más cercano."""
+        folders = path.split("/")[:-1]
+        above = ["/".join(folders[:depth]) for depth in range(len(folders), -1, -1)]
+        stdlib = first in sys.stdlib_module_names
+
+        def places(can_be) -> list[str]:
+            def has_it(base: str) -> bool:
+                module = _join(base, first)
+                # Un módulo que importa su propio nombre busca la biblioteca, no a sí mismo.
+                return path != f"{module}.py" and can_be(module)
+
+            sources = [base for base in self._source_folders if has_it(base)]
             shared = {base: len(os.path.commonprefix([base.split("/")[:-1], folders]))
-                      for base in found}
-            return [base for base in found if shared[base] == max(shared.values())]
+                      for base in sources}
+            nearest = [base for base in sources if shared[base] == max(shared.values())]
+            found = [base for base in above if has_it(base)]
+            return [_join(base, first) for base in dict.fromkeys(found + nearest)]
 
-        module = "/".join(parts)
+        def is_module(module: str) -> bool:
+            if stdlib and self._in_package(module.rpartition("/")[0]):
+                return False
+            return bool(self._modules.get(module))
+
+        def is_folder(module: str) -> bool:
+            full = _join(module, *rest)
+            return full in self._modules and (
+                bool(self._modules[full]) or not (asked := self._asked(path, node))
+                or any(_join(full, name) in self._modules for name in asked))
+
+        modules = places(is_module)
+        if first == self.root_name and "" in self._packages:  # la carpeta es el propio paquete
+            modules.append("")
         # Un módulo o paquete normal gana a una carpeta sin __init__.py esté donde esté.
-        def is_real(base: str) -> bool:
-            return bool(self._modules.get(_join(base, parts[0])))
+        if stdlib or any(_join(module, *rest) in self._modules for module in modules):
+            return modules
+        return modules + places(is_folder)
 
-        bases = search(is_real)
-        if stdlib:
-            if bases and bases != [""]:  # la biblioteca estándar o el archivo del proyecto
-                return Target(None, label, ambiguous=True)
-        elif len(bases) > 1 or (any(map(is_real, above)) and not any(map(is_real, near))):
-            return Target(None, label, ambiguous=True)
-        if bases:
-            full = _join(bases[0], module)
-            return (Target(full, label) if full in self._modules
-                    else Target(None, label, internal=True))
-        if parts[0] == self.root_name and "" in self._packages:  # la carpeta es el propio paquete
-            rest = "/".join(parts[1:])
-            known = not rest or rest in self._modules
-            return Target(rest if known else None, label, internal=True)
-        if not stdlib:
-            def is_folder(base: str) -> bool:
-                return _join(base, module) in self._modules
+    def _is_root_module(self, module: str) -> bool:
+        """Si es lo que Python encuentra al ejecutar desde la raíz del proyecto."""
+        return not module or ("/" not in module and "" not in self._packages)
 
-            bases = search(is_folder)
-            if len(bases) == 1:
-                return Target(_join(bases[0], module), label)
-            if bases or any(map(is_folder, above)):
-                return Target(None, label, ambiguous=True)
-        return Target(None, label)
+    def _is_certain(self, module: str, folders: list[str]) -> bool:
+        """Si el código de `folders` lo encuentra se ejecute como se ejecute: lo de la raíz y los
+        paquetes de su `src`. Entre lo que hay dentro de `src` no es seguro, porque desde la raíz
+        se importa como `src.modulo`."""
+        if self._is_root_module(module):
+            return True
+        own = module.split("/")
+        source, service = own[:-1], own[:-2]
+        return (source[-1:] == ["src"] and module in self._packages
+                and not self._in_package("/".join(source)) and folders[:len(service)] == service
+                and (folders[:len(own)] == own or folders[:len(source)] != source))
+
+    def _wraps_library(self, module: str, name: str) -> bool:
+        """Si el módulo importa su propio nombre: hay una biblioteca que se llama igual."""
+        if module not in self._wrappers:
+            file = self._modules.get(module)
+            self._wrappers[module] = bool(file) and any(
+                self._imports_its_name(module, name, node) for node in self._import_nodes(file))
+        return self._wrappers[module]
+
+    def _imports_its_name(self, module: str, name: str, node: ast.Import | ast.ImportFrom) -> bool:
+        if isinstance(node, ast.Import):
+            targets = [alias.name for alias in node.names]
+        else:
+            targets = [] if node.level else [f"{node.module}.{a.name}" for a in node.names]
+        for first, *rest in (target.split(".") for target in targets):
+            if first == name and (not rest or _join(module, rest[0]) not in self._modules):
+                return True
+        return False
+
+    def _asked(self, path: str, node: ast.alias | ast.ImportFrom) -> set[str]:
+        """Lo que se pide del módulo: los nombres de `from x import a, b`, los atributos que se
+        usan de `import x` o, con `import *`, los nombres que usa el archivo."""
+        if isinstance(node, ast.ImportFrom) and node.names[0].name != "*":
+            return {alias.name for alias in node.names}
+        if path not in self._used:
+            self._used[path] = _used_names(self._tree(path))
+        origin = "" if isinstance(node, ast.ImportFrom) else node.asname or node.name
+        return self._used[path].get(origin, set())
+
+    def _has_asked(self, path: str, node: ast.alias | ast.ImportFrom, module: str,
+                   rest: list[str]) -> bool:
+        """Si se ve que `module.rest` existe y tiene lo que se pide de él."""
+        full = _join(module, *rest)
+        if full not in self._modules:
+            return False
+        asked = self._asked(path, node)
+        if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
+            return any(self._has_name(full, name) for name in asked)
+        if not asked and not rest and module and self._in_package(module.rpartition("/")[0]):
+            return False  # `import x` sin usarlo: en un paquete lo normal es que sea la biblioteca
+        return all(self._has_name(full, name) for name in asked)
+
+    def _has_name(self, module: str, name: str) -> bool:
+        """Si se ve que el módulo tiene ese nombre, sin seguir los `import` que dependen de cómo
+        se ejecute. De un archivo que no se lee no se puede decir que no lo tenga."""
+        pending, seen = [module], set()
+        while pending:
+            module = pending.pop()
+            if _join(module, name) in self._modules:
+                return True
+            file = self._modules.get(module)
+            if file is None or file in seen:
+                continue
+            seen.add(file)
+            if self.sources[file] is None or name in self._bound_names(file):
+                return True
+            for node in self._import_nodes(file):
+                if isinstance(node, ast.ImportFrom) and node.level and node.names[0].name == "*":
+                    source = self._resolve(file, node).module
+                    if source and self._modules.get(source) and self._exports(
+                            self._modules[source], name):
+                        pending.append(source)
+        return False
+
+    def _bound_names(self, path: str) -> set[str]:
+        if path not in self._bound:
+            tree = self._tree(path)
+            self._bound[path] = _module_names(tree) if tree else {
+                match[1] or match[2] for match in _LINE_DEFINITION.finditer(self.sources[path])}
+        return self._bound[path]
 
     def _in_package(self, folder: str) -> bool:
         parts = folder.split("/")
@@ -373,11 +486,22 @@ class DependencyGraph:
             return [(Symbol("module", module=submodule), sure)]
         return [(HIDDEN, False)]
 
-    def _exports(self, path: str, name: str) -> bool | None:
-        """Si `from archivo import *` trae ese nombre; None si no se puede saber."""
+    def _star_submodules(self, module: str) -> list[str]:
+        """Los submódulos que `import *` carga porque están en `__all__`."""
+        file = self._modules.get(module)
+        public = self._public_of(file) if file else None
+        found = [self._lookup(module, name) for name in sorted((public or set()) - {""})]
+        return [s.module for s in found if s.kind == "module"
+                and s.module.rpartition("/")[0] == module]
+
+    def _public_of(self, path: str) -> set[str] | None:
         if path not in self._public:
             self._public[path] = _public_names(self._tree(path))
-        public = self._public[path]
+        return self._public[path]
+
+    def _exports(self, path: str, name: str) -> bool | None:
+        """Si `from archivo import *` trae ese nombre; None si no se puede saber."""
+        public = self._public_of(path)
         if public is None:
             return None
         if public:
@@ -435,7 +559,7 @@ class DependencyGraph:
                     table.bind(name, symbol, conditional)
                 continue
             if isinstance(node, ast.ImportFrom):
-                target = self._resolve(path, node.module or "", node.level)
+                target = self._resolve(path, node)
                 for alias in node.names:
                     if alias.name == "*":
                         source = (None if target.module is None
@@ -469,7 +593,7 @@ class DependencyGraph:
     def _imported_module(self, path: str, alias: ast.alias) -> tuple[str, Symbol]:
         """El nombre que deja `import a.b.c [as d]` y lo que significa."""
         first = alias.asname or alias.name.split(".")[0]
-        module = self._resolve(path, alias.name, 0).module
+        module = self._resolve(path, alias).module
         if module is None:
             return first, UNKNOWN
         if not alias.asname:  # `import a.b.c` deja disponible `a`
@@ -607,19 +731,20 @@ class DependencyGraph:
         return self._trees[path]
 
     def _import_nodes(self, path: str) -> list[ast.Import | ast.ImportFrom]:
-        tree = self._tree(path)
-        if tree:  # también los de dentro de funciones, `try` y `TYPE_CHECKING`
-            return [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
-        nodes = []
-        for line in (self.sources.get(path) or "").splitlines():
-            if line.lstrip().startswith(("import ", "from ")):
-                line_tree = _parse(line.strip())
-                nodes += line_tree.body if line_tree else []
-        return nodes
+        if path not in self._imports:
+            tree = self._tree(path)
+            if tree:  # también los de dentro de funciones, `try` y `TYPE_CHECKING`
+                nodes = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+            else:
+                lines = [line.strip() for line in (self.sources.get(path) or "").splitlines()]
+                trees = [_parse(line) for line in lines if line.startswith(("import ", "from "))]
+                nodes = [node for tree in trees if tree for node in tree.body]
+            self._imports[path] = nodes
+        return self._imports[path]
 
 
-def _join(module: str, name: str) -> str:
-    return f"{module}/{name}" if module else name
+def _join(*parts: str) -> str:
+    return "/".join(filter(None, parts))
 
 
 def _parse(text: str) -> ast.Module | None:
@@ -643,8 +768,6 @@ def _local_meaning(scopes: tuple, name: str) -> tuple[bool, Symbol | None]:
                 return True, None  # según se ejecute, es el de la clase o el del módulo
             imported = symbol.kind in ("import", "module")
             return not imported, symbol if imported else None
-        if table.stars:
-            return True, None
     return False, None
 
 
@@ -685,6 +808,37 @@ def _bound_names(node: ast.AST) -> list[str]:
         names += [n for p in ast.walk(node.pattern)
                   for n in (getattr(p, "name", None), getattr(p, "rest", None)) if n]
     return names
+
+
+def _module_names(tree: ast.Module) -> set[str]:
+    """Los nombres que se ve que liga un módulo, sin seguir sus `import`."""
+    names = {name for node in ast.walk(tree) if isinstance(node, ast.Global)
+             for name in node.names}
+    pending = list(tree.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _DEFINITIONS):
+            names.add(node.name)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        else:
+            names.update(_bound_names(node))
+            pending += [c for c in ast.iter_child_nodes(node) if isinstance(c, _BLOCKS)]
+    return names
+
+
+def _used_names(tree: ast.Module | None) -> dict[str, set[str]]:
+    """Los nombres que se leen y, de cada uno, sus atributos: `a.b.c` -> {"": {"a"}, "a": {"b"},
+    "a.b": {"c"}}."""
+    used: dict[str, set[str]] = {}
+    for node in ast.walk(tree) if tree else ():
+        if not isinstance(getattr(node, "ctx", None), ast.Load):
+            continue
+        if isinstance(node, ast.Name):
+            used.setdefault("", set()).add(node.id)
+        elif isinstance(node, ast.Attribute) and (base := _dotted(node.value)):
+            used.setdefault(base, set()).add(node.attr)
+    return used
 
 
 def _assigned_names(node: ast.AST) -> list[str]:
