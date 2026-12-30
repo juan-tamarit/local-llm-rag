@@ -1,13 +1,17 @@
 """TypeScript y JavaScript: cómo se trocean, qué importan y qué se cuenta de ello al modelo."""
+import json
+import os
 import subprocess
 import time
 
 import pytest
 
 from src import dependencies_cli
+from src import project as project_module
 from src.project import ProjectRetriever
 from src.typescript_dependencies import TypeScriptGraph
 from src.typescript_splitter import split
+from tests.test_project import link_folder
 
 PRICES = """/** El precio con impuestos.
  *
@@ -279,6 +283,99 @@ def test_class_merged_with_an_interface():
                                             "export interface A { m: string }")
 
 
+@pytest.mark.parametrize("code", [
+    "function g() { if (x) { var f = 1; } return f(); }",
+    "function g() { for (var f = 0;;) {} f(); }",
+    "type T<X> = X extends Array<infer f> ? f : never;",
+    "type T<X> = { [f in keyof X]: f };",
+    "interface I { [f: string]: typeof f }",
+    "type T = new (f: number) => typeof f;",
+    "const z = function* f() { f(); };",
+], ids=["var en bloque", "var en for", "infer", "mapped", "índice", "constructor", "generador"])
+def test_more_local_names_hide_the_import(code):
+    files = {"main.ts": f'import {{ f }} from "./a";\n{code}\n', **ONE}
+
+    assert signatures(files) == []
+
+
+def test_a_default_value_does_not_hide_the_import():
+    files = {"main.ts": 'import { f } from "./a";\nfunction g(x = f, { y = f } = {}) { f(); }\n',
+             **ONE}
+
+    assert signatures(files) == [("a.ts", "export function f(a)")]
+
+
+@pytest.mark.parametrize("module", [
+    "export let f = () => 1;\n[f] = [otra];\n", "export function f() {}\nf = envolver(f);\n",
+], ids=["desestructurada", "función"])
+def test_a_reassigned_name_has_no_signature(module):
+    files = {"m.js": module, "main.js": 'import { f } from "./m";\nf()\n'}
+
+    assert signatures(files, "main.js") == []
+
+
+def test_a_hand_written_declaration_file_exports_more_than_it_says():
+    files = {"t.d.ts": "export type A = 1;\ninterface B {}\n",
+             "main.ts": 'import { B } from "./t";\n'}
+
+    assert not graph(files).imports("main.ts").unresolved
+
+
+def test_anonymous_functions_are_not_called_default():
+    code = """const slice = createSlice({ reducers: { anadir(state) {
+  state.items = state.items.filter(i => i);
+  return state;
+} } });
+app.get("/x", (req, res) => {
+  res.send();
+});
+class App { onClick = () => {}; }
+exports.leer = async () => 1;
+"""
+
+    assert [c["section"] for c in split("a.js", code)] == [
+        "anadir", "App", "App.onClick", "exports.leer", "module_root"]
+
+
+def test_jsconfig_aliases():
+    files = {"jsconfig.json": '{"compilerOptions": {"baseUrl": "src"}}', "src/a.js": "",
+             "main.js": 'import "a";'}
+
+    assert resolved(files, "main.js").files == ["src/a.js"]
+
+
+def test_node_prefix_is_always_node():
+    found = resolved({"tsconfig.json": "{ roto", "src/main.ts": 'import "node:path";\n'
+                                                                'import "path";'})
+
+    assert found.external == ["node:path"] and found.ambiguous == ["path"]
+
+
+def test_hostile_configs_do_not_hang():
+    chain = {f"c{i}.json": f'{{"extends": ["./c{i + 1}", "./c{i + 1}"]}}' for i in range(19)}
+    files = {**chain, "c19.json": "{}", "tsconfig.json": '{"extends": "./c0"}',
+             "package.json": "/* " * 100_000, "a/package.json": '"' + '\\"' * 150_000,
+             "src/main.ts": 'import "react";'}
+    start = time.perf_counter()
+
+    resolved(files)
+
+    assert time.perf_counter() - start < 2
+
+
+def test_json_is_only_read_for_scripts(tmp_path, monkeypatch):
+    write(tmp_path, {"main.py": "from a import f\nf()  # zanahoria\n", "a.py": "def f(): pass\n",
+                     "datos.json": "{}", "x.js": "const otra = 1;\n"})
+    read = []
+    monkeypatch.setattr(project_module, "_read_text",
+                        lambda root, path, _real=project_module._read_text:
+                        read.append(path.name) or _real(root, path))
+
+    ProjectRetriever(tmp_path).search_hybrid("zanahoria")
+
+    assert "main.py" in read and "datos.json" not in read
+
+
 def test_local_require_counts_only_there():
     files = {"main.ts": 'function uno() {\n  const { f } = require("./a");\n  f();\n}\n'
                         'function dos() {\n  const { f } = require("./b");\n  f();\n}\n', **ONE}
@@ -478,3 +575,73 @@ def test_a_thousand_files_stay_fast(tmp_path):
     assert len(project.dependencies("m0.ts")) == 1000
     assert len(project.dependents("m1000.ts")) == 1000
     assert time.perf_counter() - start < 20
+
+
+# --- el análisis no sale del proyecto al mirar si algo existe ---
+
+OUTSIDE = ["./\\\\127.0.0.1\\recurso\\x", "./C:/Windows/win.ini", "../\\\\servidor\\x", "./C:",
+           "./.. /.. /x", "./a/\\\\servidor\\x", "@unc/x", "@drive/x", "abajo"]
+
+
+def test_the_disk_is_never_asked_about_anything_outside(tmp_path, monkeypatch):
+    root = write(tmp_path / "proyecto", {"src/main.ts": "", "src/a/b.ts": ""})
+    config = json.dumps({"compilerOptions": {
+        "baseUrl": "\\\\servidor\\base", "paths": {
+            "@unc/*": ["\\\\servidor\\recurso/*"], "@drive/*": ["C:/Windows/*"]}},
+        "extends": "./\\\\servidor\\x", "references": [{"path": "C:/x"}]})
+    files = {"src/main.ts": "".join(f"import {json.dumps(s)};\n" for s in OUTSIDE),
+             "tsconfig.json": config}
+    asked = []
+    for name in ("stat", "lstat", "scandir", "listdir"):
+        real = getattr(os, name)
+        monkeypatch.setattr(os, name, lambda path=".", *a, _real=real, **k:
+                            asked.append(os.fspath(path)) or _real(path, *a, **k))
+
+    found = graph(files, root).imports("src/main.ts")
+
+    monkeypatch.undo()
+    assert [p for p in asked if not (p == str(root) or p.startswith(str(root) + os.sep))] == []
+    assert not [p for p in asked if ".." in p or "servidor" in p or "Windows" in p]
+    assert not found.unread and not found.files
+
+
+def test_a_linked_folder_is_not_followed(tmp_path):
+    root = write(tmp_path / "proyecto", {"main.ts": 'import "./fuera/nada";\n'})
+    write(tmp_path / "otro", {"x.ts": ""})
+    link_folder(root / "fuera", tmp_path / "otro")
+
+    found = graph({"main.ts": (root / "main.ts").read_text()}, root).imports("main.ts")
+
+    assert found.ambiguous == ["./fuera/nada"] and not found.unresolved
+
+
+# --- no se niega lo que puede existir ---
+
+@pytest.mark.parametrize("statement, there, config", [
+    ('"./+types/home"', [], {"compilerOptions": {"rootDirs": [".", "./.generado"]}}),
+    ('"./+types/home"', [], {"extends": "../fuera.json"}),
+    ('"./+types/home"', [], {"references": [{"path": "./otro.json"}]}),
+    ('"./logo.svg?react"', ["logo.svg"], None),
+    ('"./app.css?url"', ["app.css"], None),
+    ('"./x.md?raw"', ["x.md"], None),
+    ('"./w?worker"', ["w.ts"], None),
+    ('"./Boton"', ["Boton.ios.tsx", "Boton.android.tsx"], None),
+    ('"./a.js"', ["a.jsx"], None),
+    ('"./a.jsx"', ["a.ts"], None),
+    ('"./a.mjs"', ["a.mts"], None),
+    ('"./a.cjs"', ["a.d.cts"], None),
+    ('"./estilos"', ["estilos.scss"], None),
+    ('"./boton"', ["Boton.vue"], None),
+], ids=["rootDirs", "hereda de fuera", "rootDirs referenciado", "svg?react", "css?url", "md?raw",
+        "?worker", "plataformas", "js es jsx", "jsx es ts", "mjs es mts", "cjs con tipos",
+        "otra extensión", "mayúsculas"])
+def test_an_import_that_may_exist_is_not_denied(tmp_path, statement, there, config):
+    files = {"main.ts": f"import {statement};\n", **{name: "" for name in there}}
+    if config:
+        files["tsconfig.json"] = json.dumps(config)
+        files["otro.json"] = '{"compilerOptions": {"rootDirs": ["a"]}}'
+    write(tmp_path, files)
+
+    found = graph(files, tmp_path).imports("main.ts")
+
+    assert not found.unresolved and not found.external

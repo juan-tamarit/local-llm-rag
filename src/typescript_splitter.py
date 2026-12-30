@@ -16,9 +16,13 @@ SCRIPT_EXTENSIONS = (".ts", ".tsx", ".js", ".jsx")
 CLASSES = ("class_declaration", "abstract_class_declaration", "class")
 FUNCTIONS = ("function_declaration", "generator_function_declaration", "function_expression",
              "generator_function", "arrow_function")
-_VARIABLES = ("lexical_declaration", "variable_declaration")
+VARIABLES = ("lexical_declaration", "variable_declaration")
 _DEFINITIONS = (*CLASSES, *FUNCTIONS, "interface_declaration", "type_alias_declaration",
                 "enum_declaration", "function_signature")
+# Dónde llevan el nombre y el valor las funciones que no son una sentencia.
+_NAMED_VALUES = {"pair": ("key", "value"), "public_field_definition": ("name", "value"),
+                 "field_definition": ("property", "value"),
+                 "assignment_expression": ("left", "right")}
 
 
 def language_of(path: str) -> str:
@@ -51,6 +55,9 @@ def function_in(value: Node | None) -> Node | None:
 
 def _definition_name(node: Node) -> str | None:
     """El nombre si la sentencia es una definición que merece fragmento propio."""
+    if node.type in _NAMED_VALUES:  # métodos y funciones con nombre de objetos y clases
+        target, value = (node.child_by_field_name(f) for f in _NAMED_VALUES[node.type])
+        return node_text(target) if target and function_in(value) else None
     inner = node
     if node.type == "export_statement":
         inner = node.child_by_field_name("declaration") or node.child_by_field_name("value")
@@ -60,7 +67,7 @@ def _definition_name(node: Node) -> str | None:
             return "default" if function_in(inner) else None
     if inner.type == "ambient_declaration":
         inner = inner.named_children[0]
-    if inner.type in _VARIABLES:
+    if inner.type in VARIABLES:
         for declarator in inner.named_children:
             if declarator.type == "variable_declarator" and function_in(
                     declarator.child_by_field_name("value")):
@@ -69,7 +76,9 @@ def _definition_name(node: Node) -> str | None:
     if inner.type not in _DEFINITIONS:
         return None
     name = inner.child_by_field_name("name")
-    return node_text(name) if name else "default"
+    if name:
+        return node_text(name)
+    return "default" if node.type == "export_statement" else None  # un callback no es nada
 
 
 class TypeScriptSplitter(CodeSplitter):
@@ -87,9 +96,8 @@ class TypeScriptSplitter(CodeSplitter):
         pending = [(node, parent_name)]  # sin recursión: hay código muy anidado
         while pending:
             node, parent = pending.pop()
-            name = node.type == "method_definition" and parent and node_text(
-                node.child_by_field_name("name"))
-            name = name or _definition_name(node)
+            name = (node_text(node.child_by_field_name("name"))
+                    if node.type == "method_definition" else _definition_name(node))
             if not name:
                 pending += [(child, parent) for child in reversed(node.named_children)]
                 continue

@@ -53,10 +53,10 @@ def _show(root: Path, file: Path, depth: int | None) -> None:
                          ("Del proyecto, pero no se leen", direct.unread)):
         if names:
             print(f"{title}: {', '.join(names)}")
-    partial = ("de él solo se siguen los import de una línea." if suffix == ".py"
-               else "sus dependencias pueden estar incompletas.")
-    notices += [f"{p} no se puede analizar (errores de sintaxis o código demasiado anidado): "
-                f"{partial}"
+    partial = ((" ", "de él solo se siguen los import de una línea.") if suffix == ".py"
+               else (" entero ", "sus dependencias pueden estar incompletas."))
+    notices += [f"{p} no se puede analizar{partial[0]}(errores de sintaxis o código demasiado "
+                f"anidado): {partial[1]}"
                 for p in sorted(graph.broken)]
     notices += [f"{p} tiene import dudosos ({', '.join(names)}): puede depender de más archivos."
                 for p, names in sorted(graph.ambiguous.items()) if p != name]

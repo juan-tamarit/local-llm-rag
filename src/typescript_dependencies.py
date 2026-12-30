@@ -5,8 +5,10 @@ ejecuta código y, cuando no se puede saber a qué se refiere algo, ni enseña u
 que no existe.
 """
 import json
+import os
 import posixpath
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -15,7 +17,7 @@ from tree_sitter import Node
 
 from src.dependencies import (MAX_CLASS_ATTRIBUTES, MAX_SIGNATURE_CHARS, MAX_VALUE_CHARS,
                               DependencyGraph, Imports)
-from src.typescript_splitter import (CLASSES, FUNCTIONS, SCRIPT_EXTENSIONS, function_in,
+from src.typescript_splitter import (CLASSES, FUNCTIONS, SCRIPT_EXTENSIONS, VARIABLES,
                                      node_text, parse)
 
 _IMPLEMENTATIONS = (".ts", ".tsx", ".js", ".jsx")
@@ -29,16 +31,17 @@ _NODE_BUILTINS = set("assert buffer child_process cluster console constants cryp
                      "http http2 https module net os path process punycode querystring readline "
                      "stream string_decoder timers tls tty url util vm worker_threads zlib".split())
 _WRAPPERS = {"memo", "forwardRef", "React.memo", "React.forwardRef"}
-_VARIABLES = ("lexical_declaration", "variable_declaration")
 _METHODS = ("method_definition", "method_signature", "abstract_method_signature")
 _SCOPES = {*FUNCTIONS, *CLASSES, *_METHODS, "statement_block", "switch_body", "for_statement",
            "for_in_statement", "catch_clause", "function_signature", "function_type",
+           "constructor_type", "construct_signature", "call_signature",
            "interface_declaration", "type_alias_declaration"}
 # Módulos CommonJS y ampliaciones de tipos: pueden tener nombres que no se ven.
 _HIDDEN_NAMES = re.compile(r"\bmodule\s*[.\[]|\bexports\s*[.\[]|\bdeclare\s+(?:module|global)\b")
 _DYNAMIC = re.compile(r"\b(?:require|import)\s*\(")
-_JSONC = re.compile(r'("(?:\\.|[^"\\\n])*")|//[^\n]*|/\*.*?\*/', re.S)
-_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\\n])*")|,(?=\s*[}\]])')
+# Lo que queda sin cerrar se consume hasta el final: si no, un archivo hostil tarda minutos.
+_JSONC = re.compile(r'("(?:\\.|[^"\\\n])*"?)|//[^\n]*|/\*.*?(?:\*/|\Z)', re.S)
+_TRAILING_COMMA = re.compile(r'("(?:\\.|[^"\\\n])*"?)|,(?=\s*[}\]])')
 
 
 class Target(NamedTuple):
@@ -46,6 +49,15 @@ class Target(NamedTuple):
     "unresolved", "ambiguous" o "unread"."""
     kind: str
     value: str
+
+
+class Options(NamedTuple):
+    """Lo que dice el tsconfig más cercano."""
+    paths: dict[str, list[str]]
+    paths_folder: str
+    base_url: str | None
+    unknown: bool  # puede haber opciones que no se ven
+    moves: bool    # un import relativo puede buscar en otro sitio (`rootDirs`)
 
 
 class Declaration(NamedTuple):
@@ -62,6 +74,7 @@ class Module:
         self.stars: list[str] = []
         self.exports_es = self.opaque = self.broken = False
         self.root: Node | None = None
+        self.reassigned: set[str] | None = None
 
 
 class Symbol(NamedTuple):
@@ -107,8 +120,8 @@ class Definition:
 
 class TypeScriptGraph:
     """`files`: ruta relativa (con `/`) -> texto, o None si no se lee. De ellos se analizan los de
-    código, y los `.json` dicen cómo se resuelven los alias. `root` solo sirve para saber si
-    existe lo que no está entre los archivos leídos."""
+    código, y los `.json` dicen cómo se resuelven los alias. `root` solo sirve para mirar qué
+    nombres hay en sus carpetas cuando algo no está entre los archivos leídos."""
 
     def __init__(self, files: dict[str, str | None], root: Path | None = None):
         self.sources = {p: t for p, t in files.items() if p.lower().endswith(SCRIPT_EXTENSIONS)}
@@ -118,8 +131,9 @@ class TypeScriptGraph:
         self.ambiguous: dict[str, list[str]] = {}
         self._modules: dict[str, Module] = {}
         self._targets: dict[tuple[str, str], Target] = {}
-        self._options: dict[str, tuple] = {}
-        self._lowercase = {path.lower() for path in self.sources}
+        self._options: dict[str, Options] = {}
+        self._loaded: dict[str, dict] = {}
+        self._listings: dict[str, dict[str, bool] | None] = {}
         self._own_packages, self._libraries = set(), set()
         for path, text in self.configs.items():
             if posixpath.basename(path) == "package.json":
@@ -185,17 +199,23 @@ class TypeScriptGraph:
         return self._targets[key]
 
     def _search(self, folder: str, specifier: str) -> Target:
+        if specifier.startswith("node:"):
+            return Target("external", specifier)
+        if "?" in specifier:  # lo trata una herramienta (`?raw`, `?react`): no es el módulo
+            return Target("ambiguous", specifier)
         if specifier in (".", "..") or specifier.startswith(("./", "../")):
+            if "\\" in specifier or ":" in specifier:
+                return Target("ambiguous", specifier)
             base = _inside(folder, specifier)
             if base is None or "node_modules" in base.split("/"):
                 return Target("external", specifier)
             return (self._file(base, specifier.endswith("/"))
-                    or self._not_found(base, specifier))
+                    or self._not_found(folder, base, specifier))
         if specifier.startswith(("#", "/")):
             return Target("ambiguous", specifier)
         parts = specifier.split("/")
         package = "/".join(parts[:2 if specifier.startswith("@") else 1])
-        paths, paths_folder, base_url, unknown = self._options_for(folder)
+        paths, paths_folder, base_url, unknown, _ = self._options_for(folder)
         matched = _match(paths, specifier)
         if matched:
             pattern, targets = matched
@@ -205,7 +225,8 @@ class TypeScriptGraph:
                 if target := self._file(candidate):
                     return target
             if pattern != "*":  # el alias es del proyecto, aunque no se vea a qué lleva
-                there = [c for c in candidates if self._exists(c)]
+                there = [c for c in candidates
+                         if posixpath.basename(c) in (self._names_in(posixpath.dirname(c)) or {})]
                 return Target("unread" if there else "ambiguous", there[0] if there else specifier)
         if base_url is not None:
             base = _inside(base_url, specifier)
@@ -234,53 +255,92 @@ class TypeScriptGraph:
                 return Target("files", there[0]) if len(there) == 1 else Target("ambiguous", base)
         return None
 
-    def _not_found(self, base: str, specifier: str) -> Target:
-        endings = [*_ORDER, *_OTHER_EXTENSIONS]
-        candidates = [base + e for e in endings] + [posixpath.join(base, "index") + e
-                                                    for e in endings]
-        if any(c.lower() in self._lowercase for c in [base, *candidates]):
-            return Target("ambiguous", specifier)  # cambia mayúsculas: depende del sistema
-        for candidate in [base, *candidates]:
-            if self._exists(candidate):
-                is_folder = (self.root / candidate).is_dir()
-                return Target("ambiguous" if is_folder else "unread",
-                              specifier if is_folder else candidate)
+    def _not_found(self, folder: str, base: str, specifier: str) -> Target:
+        """Solo se niega si en su carpeta no hay nada que pueda serlo ni configuración que lo
+        lleve a otro sitio."""
+        parent, name = posixpath.split(base)
+        there = self._names_in(parent)
+        if not base or there is None:
+            return Target("ambiguous", specifier)
+        if name in there:
+            return (Target("ambiguous", specifier) if there[name]  # una carpeta
+                    else Target("unread", base))
+        for ending in (*_ORDER, *_OTHER_EXTENSIONS):
+            if there.get(name + ending) is False:
+                return Target("unread", base + ending)
+        stem, extension = posixpath.splitext(name)
+        stem = (stem if extension in (*_ORDER, *_OTHER_EXTENSIONS) else name).casefold()
+        options = self._options_for(folder)
+        may_be = any(other.casefold() == name.casefold() or other.casefold().startswith(f"{stem}.")
+                     for other in there)
+        if may_be or options.moves or options.unknown:
+            return Target("ambiguous", specifier)
         return Target("unresolved", specifier)
 
-    def _exists(self, relative: str) -> bool:
+    def _names_in(self, folder: str) -> dict[str, bool] | None:
+        """Lo que hay en una carpeta del proyecto (nombre -> si es carpeta); None si no se puede
+        mirar. Lo que escribe el `import` nunca llega al disco: solo se compara con los nombres
+        que da cada carpeta, así que no se puede salir del proyecto ni consultar la red."""
+        if folder not in self._listings:
+            read = {posixpath.basename(p): False for p in (*self.sources, *self.configs)
+                    if posixpath.dirname(p) == folder}
+            there = self._scan(folder)
+            self._listings[folder] = None if there is None else {**read, **there}
+        return self._listings[folder]
+
+    def _scan(self, folder: str) -> dict[str, bool] | None:
+        if not self.root:
+            return {}
+        current = os.fspath(self.root)
         try:
-            return bool(self.root) and (self.root / relative).exists()
+            for part in filter(None, folder.split("/")):
+                with os.scandir(current) as entries:
+                    matches = [e for e in entries if e.name.casefold() == part.casefold()]
+                if not matches:
+                    return {}
+                entry = next((e for e in matches if e.name == part), matches[0])
+                if _is_link(entry):
+                    return None
+                if not entry.is_dir(follow_symlinks=False):
+                    return {}
+                current = entry.path
+            with os.scandir(current) as entries:
+                return {e.name: e.is_dir(follow_symlinks=False) for e in entries}
         except OSError:
-            return False
+            return None
 
     # --- tsconfig ---
 
-    def _options_for(self, folder: str) -> tuple:
-        """(paths, carpeta desde la que se leen, baseUrl, si puede haber algo que no se ve)."""
+    def _options_for(self, folder: str) -> Options:
         if folder not in self._options:
-            config = posixpath.join(folder, "tsconfig.json")
-            if config in self.configs:
-                options = self._load(config, set())
-            elif folder:
-                options = self._options_for(posixpath.dirname(folder))
-                self._options[folder] = options
-                return options
-            else:
-                options = {}
+            config = next((c for c in (posixpath.join(folder, name)
+                                       for name in ("tsconfig.json", "jsconfig.json"))
+                           if c in self.configs), None)
+            if config is None and folder:
+                self._options[folder] = self._options_for(posixpath.dirname(folder))
+                return self._options[folder]
+            options = self._load(config, set()) if config else {}
             paths, paths_folder = options.get("paths", ({}, ""))
             base_url = options.get("baseUrl")
-            self._options[folder] = (paths, paths_folder if base_url is None else base_url,
-                                     base_url, options.get("unknown", False))
+            self._options[folder] = Options(
+                paths, paths_folder if base_url is None else base_url, base_url,
+                options.get("unknown", False), options.get("moves", False))
         return self._options[folder]
 
     def _load(self, config: str, seen: set[str]) -> dict:
         """Las opciones que importan de un tsconfig, contando las que hereda."""
+        if config in seen or len(seen) > 20:
+            return {"unknown": True}
+        if config not in self._loaded:
+            self._loaded[config] = self._parse_config(config, seen | {config})
+        return self._loaded[config]
+
+    def _parse_config(self, config: str, seen: set[str]) -> dict:
         data = _json(self.configs.get(config))
-        if data is None or config in seen or len(seen) > 20:
-            if self.configs.get(config) is not None and data is None:
+        if data is None:
+            if self.configs.get(config) is not None:
                 self.broken.add(config)
             return {"unknown": True}
-        seen = seen | {config}
         folder = posixpath.dirname(config)
         options: dict = {}
         extends = data.get("extends")
@@ -291,6 +351,8 @@ class TypeScriptGraph:
                 options.update(self._load(target, seen) if target else {"unknown": True})
         compiler = data.get("compilerOptions")
         compiler = compiler if isinstance(compiler, dict) else {}
+        if "rootDirs" in compiler or "moduleSuffixes" in compiler:
+            options["moves"] = True
         if "baseUrl" in compiler:
             value = compiler["baseUrl"]
             base_url = _inside(folder, value) if isinstance(value, str) else None
@@ -306,23 +368,20 @@ class TypeScriptGraph:
                 options["paths"] = paths, folder
             else:
                 options["unknown"] = True
+        referenced = self._referenced(folder, data.get("references"), seen)
+        if any(r.get("moves") or r.get("unknown") for r in referenced):
+            options["moves"] = True
         if "paths" not in options and "baseUrl" not in options:
-            options.update(self._referenced(folder, data.get("references"), seen))
+            options.update(_aliases_of(referenced))
         return options
 
-    def _referenced(self, folder: str, references, seen: set[str]) -> dict:
-        """Las plantillas de Vite dejan los alias en el tsconfig referenciado, no en el propio."""
-        with_aliases = []
+    def _referenced(self, folder: str, references, seen: set[str]) -> list[dict]:
+        loaded = []
         for reference in references if isinstance(references, list) else []:
             path = reference.get("path") if isinstance(reference, dict) else None
             target = self._config_at(folder, path) if isinstance(path, str) else None
-            if target:
-                options = self._load(target, seen)
-                if ("paths" in options or "baseUrl" in options) and options not in with_aliases:
-                    with_aliases.append(options)
-        if len(with_aliases) > 1:
-            return {"unknown": True}
-        return with_aliases[0] if with_aliases else {}
+            loaded.append(self._load(target, seen) if target else {"unknown": True})
+        return loaded
 
     def _config_at(self, folder: str, path: str) -> str | None:
         target = _inside(folder, path)
@@ -346,7 +405,8 @@ class TypeScriptGraph:
         module.broken = module.root.has_error
         if module.broken:
             self.broken.add(path)
-        module.opaque = bool(_HIDDEN_NAMES.search(text))
+        # En un `.d.ts` se exporta todo lo declarado, lleve o no `export`.
+        module.opaque = path.endswith(".d.ts") or bool(_HIDDEN_NAMES.search(text))
         for statement in module.root.children:
             if statement.type == "import_statement":
                 specifier, bindings = _imported(statement)
@@ -360,7 +420,7 @@ class TypeScriptGraph:
                 module.declarations.setdefault(name, []).append(declaration)
             variables = (statement.child_by_field_name("declaration")
                          if statement.type == "export_statement" else statement)
-            if variables is not None and variables.type in _VARIABLES:
+            if variables is not None and variables.type in VARIABLES:
                 for declarator in variables.named_children:
                     module.imports.update(_required(declarator))
             _read_commonjs(module, statement)
@@ -425,6 +485,7 @@ class TypeScriptGraph:
         module = self._module(path)
         uses, attributes = [], set()
         pending = [(module.root, module.imports)] if module.root else []
+        hidden = _hidden_names(module.root) if module.root else set()
         while pending:
             node, scope = pending.pop()
             kind = node.type
@@ -446,7 +507,7 @@ class TypeScriptGraph:
                     first, *rest = dotted
                     if inside:
                         attributes.update(rest)
-                        if scope.get(first):
+                        if scope.get(first) and first not in hidden:
                             uses.append((scope[first], tuple(rest)))
                     continue
             pending += [(child, scope) for child in reversed(node.named_children)]
@@ -464,9 +525,12 @@ class TypeScriptGraph:
             "class_declaration", "abstract_class_declaration")]
         if len(values) > 1 and not overloads:
             return  # redeclarado: no se sabe cuál vale
-        if any(d.item.parent.type in _VARIABLES and d.item.parent.children[0].type != "const"
-               for d in values) and _is_reassigned(module.root, name):
-            return
+        if any(d.item.parent.type not in VARIABLES or d.item.parent.children[0].type != "const"
+               for d in values):
+            if module.reassigned is None:
+                module.reassigned = _reassigned_names(module.root)
+            if name in module.reassigned:
+                return
         declarations = overloads or declarations
         text = self.sources[path].replace("\r\n", "\n").split("\n")
         start = min(d.statement.start_point[0] for d in declarations) + 1
@@ -507,6 +571,24 @@ class TypeScriptGraph:
             if missing & _member_names(node):
                 self._describe(found, symbol, attributes)
                 return
+
+
+def _aliases_of(referenced: list[dict]) -> dict:
+    """Las plantillas de Vite dejan los alias en el tsconfig referenciado, no en el propio."""
+    found = []
+    for options in referenced:
+        aliases = {k: v for k, v in options.items() if k in ("paths", "baseUrl")}
+        if aliases and aliases not in found:
+            found.append(aliases)
+    if len(found) > 1:
+        return {"unknown": True}
+    return found[0] if found else {}
+
+
+def _is_link(entry: os.DirEntry) -> bool:
+    """Enlaces y junctions: pueden llevar fuera del proyecto."""
+    attributes = getattr(entry.stat(follow_symlinks=False), "st_file_attributes", 0)
+    return entry.is_symlink() or bool(attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 def _walk(root: Node):
@@ -594,14 +676,22 @@ def _pattern_names(node: Node) -> list[str]:
     """Los nombres que liga un parámetro o un patrón (sin lo que digan sus tipos)."""
     return [node_text(n) for n in _walk(node)
             if n.type in ("identifier", "shorthand_property_identifier_pattern")
-            and not _in_type(n, node)]
+            and not _only_used(n, node)]
 
 
-def _in_type(node: Node, limit: Node) -> bool:
-    while node != limit:
-        if node.type == "type_annotation":
+# Dónde va, dentro de un patrón, el valor por defecto.
+_DEFAULTS = {"required_parameter": "value", "optional_parameter": "value",
+             "assignment_pattern": "right", "object_assignment_pattern": "right"}
+
+
+def _only_used(node: Node, pattern: Node) -> bool:
+    """Si ese nombre del patrón no se liga: está en un tipo o en un valor por defecto."""
+    while node != pattern:
+        parent = node.parent
+        field = _DEFAULTS.get(parent.type)
+        if node.type == "type_annotation" or (field and parent.child_by_field_name(field) == node):
             return True
-        node = node.parent
+        node = parent
     return False
 
 
@@ -614,7 +704,7 @@ def _declarations(statement: Node) -> list[tuple[str, Declaration]]:
         node = node.named_children[0] if node.named_children else None
     if node is None:
         return []
-    if node.type in _VARIABLES:
+    if node.type in VARIABLES:
         return [(name, Declaration(statement, declarator))
                 for declarator in node.named_children if declarator.type == "variable_declarator"
                 for name in _pattern_names(declarator.child_by_field_name("name"))
@@ -736,7 +826,7 @@ def _declared(scope: Node) -> dict:
             names.update(dict.fromkeys(_pattern_names(node)))
     if scope.type in (*FUNCTIONS, *CLASSES):  # el nombre propio de una función o clase anónima
         name = scope.child_by_field_name("name")
-        if name is not None and scope.type in ("function_expression", "class"):
+        if name is not None and scope.type in ("function_expression", "generator_function", "class"):
             names[node_text(name)] = None
     if scope.type in ("statement_block", "switch_body", "for_statement"):
         statements = list(scope.named_children)
@@ -744,7 +834,7 @@ def _declared(scope: Node) -> dict:
             statements = [s for case in statements for s in case.named_children]
         for statement in statements:
             names.update({name: None for name, _ in _declarations(statement)})
-            if statement.type in _VARIABLES:
+            if statement.type in VARIABLES:
                 for declarator in statement.named_children:
                     if declarator.type == "variable_declarator":
                         pattern = declarator.child_by_field_name("name")
@@ -769,9 +859,31 @@ def _is_html_tag(node: Node) -> bool:
             and node.parent.type != "jsx_expression" and node.text[:1].islower())
 
 
-def _is_reassigned(root: Node, name: str) -> bool:
-    return any(node.type in ("assignment_expression", "augmented_assignment_expression")
-               and node_text(node.child_by_field_name("left")) == name for node in _walk(root))
+def _reassigned_names(root: Node) -> set[str]:
+    names: set[str] = set()
+    for node in _walk(root):
+        if node.type in ("assignment_expression", "augmented_assignment_expression"):
+            left = node.child_by_field_name("left")
+            if left.type in ("identifier", "array_pattern", "object_pattern"):
+                names.update(_pattern_names(left))
+    return names
+
+
+def _hidden_names(root: Node) -> set[str]:
+    """Los nombres que no se ciñen a su bloque o no se sabe a cuál: si coinciden con uno
+    importado, en todo el archivo se calla."""
+    names: set[str] = set()
+    for node in _walk(root):
+        if node.type == "variable_declaration" and node.parent.type not in ("program",
+                                                                          "export_statement"):
+            for declarator in node.named_children:
+                if declarator.type == "variable_declarator":
+                    names.update(_pattern_names(declarator.child_by_field_name("name")))
+        elif node.type in ("infer_type", "mapped_type_clause"):
+            names.update(node_text(c) for c in node.named_children[:1])
+        elif node.type == "index_signature":
+            names.update(node_text(c) for c in node.named_children if c.type == "identifier")
+    return names
 
 
 def _class_of(declaration: Declaration) -> Node | None:

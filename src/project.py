@@ -138,8 +138,9 @@ class ProjectRetriever:
         graphs = []
         if any(path in python for path in focus):
             graphs.append(DependencyGraph(python, self.root.name))
-        if scripts:
-            graphs.append(TypeScriptGraph(self._files, self.root))
+        if scripts:  # solo entonces: un proyecto puede tener miles de .json de datos
+            configs = read_files(self.root, [], CONFIG_EXTENSIONS)
+            graphs.append(TypeScriptGraph({**configs, **self._files}, self.root))
         definitions, notes = {}, []
         for path, lines in focus.items():
             graph = next(g for g in graphs if path in g.sources)
@@ -169,8 +170,9 @@ class ProjectRetriever:
                     "end_line": d.end_line, "content_type": "signature", "body": d.body,
                     "language": _language(d.path),
                     "section": d.name, "signature_without": d.signature})
-        self.notices += [f"{path} no se puede analizar (errores de sintaxis o código demasiado "
-                         "anidado): sus dependencias pueden estar incompletas."
+        self.notices += [f"{path} no se puede analizar{'' if path.endswith('.py') else ' entero'} "
+                         "(errores de sintaxis o código demasiado anidado): sus dependencias "
+                         "pueden estar incompletas."
                          for graph in graphs for path in sorted(graph.broken)]
         return [RetrievalResult(f"dependency:{i}", 0.0,
                                 {**payload, "chunk_id": f"dependency:{i}", "origin": "project"})
@@ -178,17 +180,14 @@ class ProjectRetriever:
 
     def _read_chunks(self) -> list[dict]:
         code, prose = CodeSplitter(), RecursiveTextSplitter()
-        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS | CONFIG_EXTENSIONS,
-                           self.file)
+        files = read_files(self.root, self.notices, SEARCHED_EXTENSIONS, self.file)
         self._files = files
         asked = self.file.relative_to(self.root).as_posix() if self.file else None
         chunks: dict[str, dict] = {}
         for source, text in files.items():
             path = Path(source)
             suffix = path.suffix.lower()
-            searched = source == asked or not (
-                suffix in CONFIG_EXTENSIONS or source.lower().endswith(".min.js"))
-            if text is None or not searched:
+            if text is None or (source.lower().endswith(".min.js") and source != asked):
                 continue
             if suffix in SCRIPT_EXTENSIONS:
                 _add(chunks, split(source, text))
