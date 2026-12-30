@@ -37,7 +37,7 @@ local-llm-rag/
 │   ├── cli.py                   # Orden `preguntar`: respuesta en streaming con fuentes, o solo los fragmentos (--fragmentos)
 │   ├── project.py               # ProjectRetriever: lee el proyecto en directo, sin secretos, y lo combina con los manuales
 │   ├── dependencies.py          # DependencyGraph: qué importa cada archivo Python, de qué depende y quién depende de él
-│   ├── dependencies_cli.py      # Orden `dependencias`: lo enseña en la terminal, sin modelo
+│   ├── dependencies_cli.py      # gather(): las dependencias de un archivo, sin modelo; la orden `dependencias` las imprime
 │   ├── index_access.py          # open_index(): abre el índice o explica por qué no se puede (falta, vacío, en uso, dañado o de otro modelo)
 │   ├── sync.py                  # sync_library(): indexa solo lo nuevo o cambiado y borra lo que ya no está
 │   ├── ingestion/               # Lectura y extracción de documentos (implementado)
@@ -76,7 +76,7 @@ local-llm-rag/
 │   │   ├── citations.py         # Extracción y validación estructural de referencias [S#]
 │   │   └── pipeline.py          # RAGGenerator: consulta -> retrieval -> prompt -> LLM -> respuesta validada
 │   ├── asking.py                # Lo que comparten la terminal y la API al atender una pregunta
-│   ├── api/                     # API local FastAPI, orden `servir` (preguntas, fragmentos y estado)
+│   ├── api/                     # API local FastAPI, orden `servir` (preguntas, fragmentos, dependencias y estado)
 │   │   ├── app.py               # Rutas, validación, solo peticiones locales, eventos SSE y desconexión
 │   │   └── service.py           # Índice y generador compartidos, turno de generación y estado
 │   └── evaluation/              # Evaluación del pipeline RAG (Fase 6 en curso: generación y end-to-end, pendientes)
@@ -174,7 +174,7 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 - `GenerationResult` (`src/generation/base.py`): `answer`, `cited_refs` (válidas), `invalid_refs`, `sources` (referencia, `chunk_id`, `source`, líneas y `origin` —`manual` o `project`— de los fragmentos realmente citados), `context_chunks` y `uncited` (había contexto pero la respuesta no cita ningún fragmento válido).
 - `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite `("token", str)` y al final `("done", GenerationResult)`, pensado para SSE en la Fase 7. Recibe `HybridRetriever` y el generador con su contador y presupuestos (`load_generator()`) ya construidos, sin conocer FastAPI ni el frontend.
 - `Cancellation` (`src/generation/base.py`): los dos generadores admiten `generate_stream(..., cancel=...)`. Al cancelar, `OllamaLLM` corta la conexión (aunque aún no haya llegado nada) y Ollama deja de generar; `LLM` para en el siguiente token mediante un criterio de parada, que también actúa si se cierra el generador.
-- API (`src/api/`): escucha en `127.0.0.1`; antes de atender comprueba `Host`, `Origin` y que un `POST` sea JSON. El índice se abre en la primera pregunta, se usa siempre desde un hilo y se cierra con el servidor. Las respuestas se generan de una en una, cada una en su hilo, fuera del bucle de eventos; si quien pregunta se desconecta, se cancela. El generador se vuelve a cargar solo si cambia `[modelos]`. El formato de peticiones y eventos está en el README.
+- API (`src/api/`): escucha en `127.0.0.1`; antes de atender comprueba `Host`, `Origin` y que un `POST` sea JSON. El índice se abre en la primera pregunta, se usa siempre desde un hilo y se cierra con el servidor. Las respuestas se generan de una en una, cada una en su hilo, fuera del bucle de eventos; si quien pregunta se desconecta, se cancela. El generador se vuelve a cargar solo si cambia `[modelos]`. Las dependencias salen de `gather()` (`src/dependencies_cli.py`), lo mismo que imprime la orden. El formato de peticiones y eventos está en el README.
 - La validación de referencias es solo estructural (el identificador citado existe entre los fragmentos proporcionados); la correspondencia semántica entre afirmación y fuente se evalúa en la Fase 6.
 
 - Dataset de evaluación (`tests/eval/dataset_v1.json`, `src/evaluation/dataset.py`): cada pregunta tiene `id`, `query`, `lang`, `category`, `answerable` (`yes` / `partial` / `no`), `expected_answer` y `relevant`, una lista de anclas `[source, start_line, end_line, chunk_prefix, grade]` con grados 0-3. Las anclas se resuelven a `chunk_id` contra `chunks_dump.jsonl`; si el prefijo no coincide (cambio de corpus o de chunking) se detecta como deriva. Un chunk que acaba en la misma línea, empieza antes (porque ahora incluye su decorador) y conserva el prefijo sigue resolviendo el ancla. `resolve_relevance` devuelve `{query_id: {chunk_id: grado}}`, el formato que consume `metrics.py`.

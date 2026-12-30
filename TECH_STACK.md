@@ -596,7 +596,7 @@ Se utilizará una API REST para las operaciones generales del sistema.
 
 Para la generación de respuestas se utilizará Server-Sent Events (SSE), permitiendo transmitir progresivamente el contenido generado por el modelo al cliente.
 
-**Implementado (#14):** `uv run servir` (FastAPI + uvicorn, `src/api/`) atiende en `127.0.0.1` las preguntas en streaming, los fragmentos y el estado, sin páginas de documentación interactiva porque cargan archivos de internet. No concede permisos CORS: una web servida desde otro origen necesitará que se decida cómo llega a la API. Proyectos, conversaciones y documentos siguen pendientes.
+**Implementado (#14):** `uv run servir` (FastAPI + uvicorn, `src/api/`) atiende en `127.0.0.1` las preguntas en streaming, los fragmentos, las dependencias de un archivo y el estado, sin páginas de documentación interactiva porque cargan archivos de internet. No concede permisos CORS: una web servida desde otro origen necesitará que se decida cómo llega a la API. Proyectos, conversaciones y documentos siguen pendientes.
 
 ### 8.3. Desacoplamiento e integración con clientes externos
 

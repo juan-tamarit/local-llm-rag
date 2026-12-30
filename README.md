@@ -248,8 +248,9 @@ está abierto usa él el índice: ciérralo (Ctrl+C) antes de usar `preguntar` o
 | `GET /api/estado` | `{"motor", "modelo", "disponible", "detalle"}`: el modelo configurado y, si no se le puede preguntar, por qué |
 | `POST /api/fragmentos` | Lo que encuentra la búsqueda, sin usar el modelo: `{"fragmentos": [{"archivo", "linea_inicial", "linea_final", "origen", "texto"}], "avisos": []}` |
 | `POST /api/preguntar` | La respuesta según se escribe, como Server-Sent Events |
+| `POST /api/dependencias` | De qué depende un archivo del proyecto y quién depende de él, sin usar el modelo ni el índice |
 
-Los dos `POST` van como `application/json` con:
+Todos los `POST` van como `application/json`. `preguntar` y `fragmentos` reciben:
 
 ``` json
 {
@@ -273,6 +274,23 @@ entran los intercambios más recientes que quepan.
 | `token` | `{"texto"}` | Cada trozo de la respuesta |
 | `fin` | `{"respuesta", "fuentes": [{"ref", "archivo", "linea_inicial", "linea_final", "origen"}]}` | La respuesta ha terminado bien |
 | `error` | `{"mensaje"}` | No se puede seguir; lo recibido hasta entonces está incompleto |
+
+`dependencias` recibe `{"proyecto", "archivo", "profundidad"}` (los dos primeros,
+obligatorios; `profundidad`, 1 o más, y sin ella se siguen todos los saltos) y devuelve lo
+mismo que enseña la orden `dependencias`:
+
+``` json
+{
+  "archivo": "tienda/precios.py",
+  "depende_de": [{"archivo": "tienda/iva.py", "distancia": 1}],
+  "dependen_de_el": [{"archivo": "tienda/pedidos.py", "distancia": 1}],
+  "externas": ["requests"],
+  "sin_resolver": [],
+  "dudosas": [],
+  "no_se_leen": [],
+  "avisos": []
+}
+```
 
 `origen` es `manual` o `proyecto`. Lo que está mal en la petición (pregunta vacía, carpeta
 o archivo que no valen) se responde antes de empezar, con el código 400 y `{"error"}`.
