@@ -1,0 +1,235 @@
+"""Sirve el asistente en este ordenador: preguntas, fragmentos y estado por HTTP.
+
+    uv run servir
+"""
+import argparse
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from threading import Thread
+from typing import Annotated, Literal
+
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from starlette.datastructures import Headers
+
+from src.api import service
+from src.asking import MODES
+from src.generation.base import Cancellation, Exchange
+from src.index_access import DEFAULT_INDEX_DIR, IndexUnavailableError
+from src.project import ProjectRetriever, UnreadableFile
+
+logger = logging.getLogger(__name__)
+
+HOST = "127.0.0.1"
+LOCAL_NAMES = {HOST, "localhost"}
+UNEXPECTED = "Error inesperado. El detalle está en la consola del servidor."
+NO_MEMORY = "La gráfica se ha quedado sin memoria. Elige un modelo más pequeño."
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # un nombre mal escrito no se ignora
+
+
+class Turn(_Model):
+    pregunta: str
+    respuesta: str
+
+
+class Question(_Model):
+    pregunta: Annotated[str, StringConstraints(strip_whitespace=True, max_length=100_000)]
+    modo: Literal["consultor", "programador"] = "consultor"
+    proyecto: str | None = None
+    archivo: str | None = Field(None, min_length=1)
+    historial: list[Turn] = []
+
+    @field_validator("pregunta")
+    @classmethod
+    def not_empty(cls, question: str) -> str:
+        if not question:
+            raise ValueError("La pregunta está vacía.")
+        return question
+
+    @field_validator("proyecto")
+    @classmethod
+    def absolute(cls, folder: str | None) -> str | None:
+        # Una ruta relativa se resolvería desde la carpeta del servidor, que quien llama no ve.
+        if folder is not None and not Path(folder).is_absolute():
+            raise ValueError("`proyecto` debe ser la ruta completa de la carpeta.")
+        return folder
+
+    @model_validator(mode="after")
+    def file_needs_project(self):
+        if self.archivo and self.proyecto is None:
+            raise ValueError("Para preguntar por un `archivo`, indica también `proyecto`.")
+        return self
+
+    def retriever(self) -> ProjectRetriever | None:
+        """El proyecto preguntado, con las mismas reglas de lectura que la terminal."""
+        if self.proyecto is None:
+            return None
+        root = Path(self.proyecto)
+        return ProjectRetriever(root, root / self.archivo if self.archivo else None)
+
+
+def create_app(index_dir: Path = DEFAULT_INDEX_DIR) -> FastAPI:
+    assistant = service.Assistant(index_dir)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        yield
+        assistant.close()
+
+    # Sin las páginas de documentación: cargan archivos de internet.
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None)
+    app.add_middleware(_LocalOnly)
+
+    # `def` y no `async def`: leer el proyecto y buscar bloquean, y así van fuera del bucle.
+    @app.get("/api/estado")
+    def state():
+        return service.state()
+
+    @app.post("/api/fragmentos")
+    def fragments(body: Question):
+        return assistant.fragments(body.pregunta, body.retriever())
+
+    @app.post("/api/preguntar")
+    def ask(body: Question):
+        project = body.retriever()  # una carpeta o un archivo que no valen, antes de empezar
+        history = [Exchange(t.pregunta, t.respuesta) for t in body.historial]
+        return _EventStream(lambda emit, cancel: assistant.answer(
+            body.pregunta, MODES[body.modo], project, history, cancel, emit))
+
+    app.add_exception_handler(RequestValidationError, _invalid_request)
+    for failure, status in ((ValueError, 400), (IndexUnavailableError, 503),
+                            (RuntimeError, 503), (OSError, 503), (Exception, 500)):
+        app.add_exception_handler(failure, _explain(status))
+    return app
+
+
+def _error(status: int, message: str) -> JSONResponse:
+    return JSONResponse({"error": message}, status)
+
+
+def _explain(status: int):
+    def handler(request: Request, exc: Exception) -> JSONResponse:
+        # Lo que dice el motor está escrito para quien pregunta; lo demás, no.
+        if status == 500:
+            return _error(status, UNEXPECTED)
+        return _error(400 if isinstance(exc, UnreadableFile) else status, str(exc))
+
+    return handler
+
+
+def _invalid_request(request: Request, exc: RequestValidationError) -> JSONResponse:
+    error = exc.errors()[0]
+    if error["type"] == "json_invalid":
+        return _error(400, "El cuerpo de la petición no es un JSON válido.")
+    if error["type"] == "value_error":
+        return _error(400, error["msg"].removeprefix("Value error, "))
+    field = ".".join(str(part) for part in error["loc"][1:]) or "cuerpo"
+    return _error(400, f"El dato `{field}` falta, sobra o no es válido.")
+
+
+class _LocalOnly:
+    """Solo atiende a programas de este ordenador y a sus propias páginas."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and (refusal := _refusal(scope["method"], Headers(scope=scope))):
+            await _error(*refusal)(scope, receive, send)
+        else:
+            await self.app(scope, receive, send)
+
+
+def _refusal(method: str, headers: Headers) -> tuple[int, str] | None:
+    # Host: una web ajena cuyo nombre apunte aquí (DNS rebinding) trae el suyo.
+    host = headers.get("host", "")
+    if host.rsplit(":", 1)[0].lower() not in LOCAL_NAMES:
+        return 403, "Este servidor solo atiende a 127.0.0.1 y localhost."
+    if headers.get("origin", f"http://{host}") != f"http://{host}":
+        return 403, "No se atienden peticiones de otras páginas."
+    # Sin exigir JSON, una página ajena podría enviar un POST sin pedir permiso antes.
+    content_type = headers.get("content-type", "").split(";")[0].strip().lower()
+    if method == "POST" and content_type != "application/json":
+        return 415, "La petición debe ir como application/json."
+    return None
+
+
+class _EventStream(Response):
+    """Eventos SSE de un trabajo que bloquea, cancelado si quien pregunta se va."""
+
+    media_type = "text/event-stream"
+
+    def __init__(self, work):
+        super().__init__(headers={"Cache-Control": "no-cache"})
+        del self.headers["content-length"]  # no se sabe cuánto ocupará
+        self.work = work
+
+    async def __call__(self, scope, receive, send):
+        loop = asyncio.get_running_loop()
+        frames: asyncio.Queue = asyncio.Queue()
+        cancel = Cancellation()
+
+        def put(frame: bytes | None) -> None:
+            with suppress(RuntimeError):  # el servidor ya se ha cerrado
+                loop.call_soon_threadsafe(frames.put_nowait, frame)
+
+        def emit(event: str, data: dict) -> None:
+            text = f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+            put(text.encode(errors="replace"))
+
+        async def forward():
+            await send({"type": "http.response.start", "status": 200, "headers": self.raw_headers})
+            while frame := await frames.get():
+                await send({"type": "http.response.body", "body": frame, "more_body": True})
+            await send({"type": "http.response.body", "body": b""})
+
+        async def hung_up():
+            while (await receive())["type"] != "http.disconnect":
+                pass
+
+        # Un hilo por pregunta: una que espera su turno no ocupa los que atienden lo demás.
+        Thread(target=self._run, args=(emit, cancel, put), daemon=True).start()
+        tasks = [asyncio.create_task(forward()), asyncio.create_task(hung_up())]
+        try:
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            cancel.cancel()
+            for task in tasks:
+                task.cancel()
+
+    def _run(self, emit, cancel, put) -> None:
+        try:
+            self.work(emit, cancel)
+        except (RuntimeError, ValueError, OSError) as exc:
+            # torch describe la falta de memoria con un volcado en inglés.
+            message = NO_MEMORY if type(exc).__name__ == "OutOfMemoryError" else str(exc)
+            emit("error", {"mensaje": message})
+        except Exception:
+            logger.exception("Fallo al responder")
+            emit("error", {"mensaje": UNEXPECTED})
+        finally:
+            put(None)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="servir", description=__doc__.splitlines()[0])
+    parser.add_argument("--puerto", type=int, default=8000)
+    parser.add_argument("--index-dir", type=Path, default=DEFAULT_INDEX_DIR,
+                        help="carpeta del índice (por defecto, la del proyecto)")
+    args = parser.parse_args(argv)
+    # Las respuestas a medias no pueden alargar el cierre con Ctrl+C.
+    uvicorn.run(create_app(args.index_dir), host=HOST, port=args.puerto,
+                timeout_graceful_shutdown=3)
+
+
+if __name__ == "__main__":
+    main()
