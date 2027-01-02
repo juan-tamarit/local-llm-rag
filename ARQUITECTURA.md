@@ -37,7 +37,9 @@ local-llm-rag/
 │   ├── cli.py                   # Orden `preguntar`: respuesta en streaming con fuentes, o solo los fragmentos (--fragmentos)
 │   ├── project.py               # ProjectRetriever: lee el proyecto en directo, sin secretos, y lo combina con los manuales
 │   ├── dependencies.py          # DependencyGraph: qué importa cada archivo Python, de qué depende y quién depende de él
-│   ├── dependencies_cli.py      # Orden `dependencias`: lo enseña en la terminal, sin modelo
+│   ├── typescript_splitter.py   # Troceado por AST de TypeScript y JavaScript (código del proyecto)
+│   ├── typescript_dependencies.py  # TypeScriptGraph: lo mismo que DependencyGraph, con tsconfig
+│   ├── dependencies_cli.py      # gather(): las dependencias de un archivo, sin modelo; la orden `dependencias` las imprime
 │   ├── change.py                # Un cambio propuesto: leerlo, aplicarlo sobre el contenido y escribirlo sin riesgo
 │   ├── change_cli.py            # Orden `cambiar`: pide el cambio al modelo, enseña las diferencias y confirma
 │   ├── index_access.py          # open_index(): abre el índice o explica por qué no se puede (falta, vacío, en uso, dañado o de otro modelo)
@@ -77,7 +79,10 @@ local-llm-rag/
 │   │   ├── engine.py            # load_generator(): (llm, counter, config) del motor configurado
 │   │   ├── citations.py         # Extracción y validación estructural de referencias [S#]
 │   │   └── pipeline.py          # RAGGenerator: consulta -> retrieval -> prompt -> LLM -> respuesta validada
-│   ├── api/                     # API FastAPI (pendiente)
+│   ├── asking.py                # Lo que comparten la terminal y la API al atender una pregunta
+│   ├── api/                     # API local FastAPI, orden `servir` (preguntas, fragmentos, dependencias y estado)
+│   │   ├── app.py               # Rutas, validación, solo peticiones locales, eventos SSE y desconexión
+│   │   └── service.py           # Índice y generador compartidos, turno de generación y estado
 │   └── evaluation/              # Evaluación del pipeline RAG (Fase 6 en curso: generación y end-to-end, pendientes)
 │       ├── metrics.py           # Recall@K, Precision@K, MRR@K y nDCG@K (funciones puras)
 │       ├── dataset.py           # Carga, validación del dataset y resolución de anclas a chunk_id
@@ -90,6 +95,8 @@ local-llm-rag/
 │   └── indexes/                 # Índices persistentes: qdrant_db/ (desarrollo) y eval_qdrant_db/ (evaluación)
 └── tests/
     ├── test_embedder_sin_nvidia.py  # El Embedder no consulta la gráfica en equipos sin NVIDIA
+    ├── test_api.py              # API: eventos, entradas límite, peticiones ajenas, desconexión y simultaneidad
+    ├── test_cancellation.py     # Dejar de generar con Ollama y con Transformers
     ├── test_model_paths.py      # Configuración, avisos y descarga si falta (Hugging Face simulado)
     ├── test_model_choice.py     # Consulta y cambio de modelo (Ollama simulado)
     ├── test_ollama.py           # Motor Ollama contra un servidor simulado, elección de motor y límites
@@ -99,6 +106,7 @@ local-llm-rag/
     ├── test_embeddings.py       # Pruebas de embeddings y almacén vectorial (Qdrant)
     ├── test_dependencies.py     # Resolución de import, firmas en el contexto y orden `dependencias`
     ├── test_change.py           # Orden `cambiar`: confirmación, formato, bytes conservados y escritura (generador simulado)
+    ├── test_typescript.py       # TypeScript y JavaScript: troceado, import, tsconfig y firmas
     ├── test_project.py          # Lectura en directo del proyecto: exclusiones, git, enlaces y búsqueda
     ├── test_retrieval.py        # Pruebas de recuperación: tokenizador, RRF, BM25 y búsqueda híbrida
     ├── test_generation.py       # Pruebas de la lógica pura de generación (sin GPU): contexto, historial, prompt, citas, saneamiento e idioma
@@ -165,6 +173,7 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 - `ProjectRetriever` (`src/project.py`): tiene el `search_hybrid` de `HybridRetriever`, así que `RAGGenerator` lo usa sin cambios, y no escribe en pantalla. En cada búsqueda lista los archivos (`git ls-files`, o recorriendo la carpeta si no hay git), los trocea y los ordena por palabras compartidas con la pregunta (BM25 en memoria, sin embeddings ni índice), y alterna esos resultados con los de los manuales. Sus payloads llevan `origin="project"`, que llega a `ContextChunk` y a `GenerationResult.sources`. Qué no se lee nunca está en ese módulo. Lo que conviene contar (nada encontrado, repositorios que no se pueden listar) queda en `notices`, y `build_context` mete recortado el archivo pedido (`requested`) si no cabe entero. Llama a git por su ruta, buscada en el `PATH` fuera del proyecto, y sin permitirle descargar ni usar transportes.
 - `DependencyGraph` (`src/dependencies.py`): recibe los textos que da `read_files` (la única puerta de lectura del proyecto), así que no abre archivos; analiza con `ast`, sin importar ni ejecutar nada, y no escribe en pantalla. Guarda una tabla de nombres por archivo y prefiere callar a dar un dato falso: lo ambiguo no tiene firma ni se da por inexistente. `ProjectRetriever` añade al final de los resultados la lista de lo que se importa y no se lee y las firmas de lo que usa el código preguntado; `build_context` las mete después del código, sin quitarle nada ni repetirlo, hasta un tercio de su presupuesto tomado de lo que quede libre en el prompt, y cambia una firma por la definición entera si cabe en el presupuesto de fragmentos.
 - `change` (`src/change.py`): no escribe en pantalla ni usa el modelo, para que lo puedan usar la API y VS Code. `parse_edit` lee de la respuesta un único par fragmento actual / fragmento nuevo (`SEARCH` / `REPLACE`, el formato está en `EDIT_FORMAT`); `apply_edit` exige que el actual coincida con líneas enteras una sola vez y deja byte a byte lo que no cambia; `check_target` dice si se puede escribir en la ruta y `write_if_unchanged` lo comprueba otra vez y sustituye el archivo de una vez. Quien lo use debe descartar las respuestas cortadas (`llm.truncated`) y pedir confirmación. `cambiar` no usa `RAGGenerator`: manda el archivo entero y, si sobra sitio, las firmas de lo que importa; los manuales no entran.
+- `TypeScriptGraph` (`src/typescript_dependencies.py`): la misma interfaz que `DependencyGraph` (comparten `Imports` y el recorrido en los dos sentidos), con tree-sitter. Recibe los textos de `read_files`, incluidos los `.json` (`tsconfig.json`, `package.json`); la raíz solo la usa para saber si existe lo que no ha leído. `ProjectRetriever` usa un grafo por lenguaje, así que un proyecto mixto se analiza entero. El troceado (`src/typescript_splitter.py`) hereda de `CodeSplitter` y está fuera de `src/processing/` a propósito: el código del proyecto no se indexa, y así no cambia `index_version`.
 - `RetrievalResult` (`src/retrieval/base.py`): resultado de la recuperación, con `chunk_id`, `score`, `payload` (el del `Chunk` indexado) y la trazabilidad por buscador (`semantic_rank`, `lexical_rank`, `semantic_score`, `lexical_score`). `BM25Index.search` devuelve diccionarios con el mismo formato que `VectorStore.search` (`id`, `score`, `payload`), y `HybridRetriever` ofrece `search_semantic`, `search_lexical` y `search_hybrid`, que devuelven `list[RetrievalResult]`. Un futuro reranker se aplicaría sobre la salida de `search_hybrid`.
 
 - `GenerationConfig` (`src/generation/base.py`): presupuestos de la generación (`max_context_tokens=4096`, `max_rag_tokens=2500`, `max_rag_chunks=5`, `max_history_tokens=500`, `max_new_tokens=512`). `contexto` y `respuesta` de la configuración cambian el primero y el último. Con Transformers se miden con el tokenizador del modelo (exactos); con Ollama, por estimación.
@@ -172,6 +181,8 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 - `PromptParts` (`src/generation/base.py`): mensajes en formato chat (`system` / `user` / `assistant`), fragmentos y historial finalmente incluidos, tokens del prompt (exactos con Transformers, estimados por exceso con Ollama) y reserva para la respuesta. `build_prompt` lo construye respetando el presupuesto global: recorta primero el contexto RAG, después el historial, y nunca el system prompt ni la pregunta.
 - `GenerationResult` (`src/generation/base.py`): `answer`, `cited_refs` (válidas), `invalid_refs`, `sources` (referencia, `chunk_id`, `source`, líneas y `origin` —`manual` o `project`— de los fragmentos realmente citados), `context_chunks` y `uncited` (había contexto pero la respuesta no cita ningún fragmento válido).
 - `RAGGenerator` (`src/generation/pipeline.py`): `answer(question, mode, history, filters)` devuelve un `GenerationResult`; `answer_stream(...)` emite `("token", str)` y al final `("done", GenerationResult)`, pensado para SSE en la Fase 7. Recibe `HybridRetriever` y el generador con su contador y presupuestos (`load_generator()`) ya construidos, sin conocer FastAPI ni el frontend.
+- `Cancellation` (`src/generation/base.py`): los dos generadores admiten `generate_stream(..., cancel=...)`. Al cancelar, `OllamaLLM` corta la conexión (aunque aún no haya llegado nada) y Ollama deja de generar; `LLM` para en el siguiente token mediante un criterio de parada, que también actúa si se cierra el generador.
+- API (`src/api/`): escucha en `127.0.0.1`; antes de atender comprueba `Host`, `Origin`, `Sec-Fetch-Site` y que un `POST` sea JSON de tamaño declarado y acotado. El índice se abre en la primera pregunta, se usa siempre desde un hilo y se cierra con el servidor. Las respuestas se generan de una en una, cada una en su hilo, fuera del bucle de eventos; si quien pregunta se desconecta, se cancela. El generador se vuelve a cargar solo si cambia `[modelos]`. Las dependencias salen de `gather()` (`src/dependencies_cli.py`), lo mismo que imprime la orden. El formato de peticiones y eventos está en el README.
 - La validación de referencias es solo estructural (el identificador citado existe entre los fragmentos proporcionados); la correspondencia semántica entre afirmación y fuente se evalúa en la Fase 6.
 
 - Dataset de evaluación (`tests/eval/dataset_v1.json`, `src/evaluation/dataset.py`): cada pregunta tiene `id`, `query`, `lang`, `category`, `answerable` (`yes` / `partial` / `no`), `expected_answer` y `relevant`, una lista de anclas `[source, start_line, end_line, chunk_prefix, grade]` con grados 0-3. Las anclas se resuelven a `chunk_id` contra `chunks_dump.jsonl`; si el prefijo no coincide (cambio de corpus o de chunking) se detecta como deriva. Un chunk que acaba en la misma línea, empieza antes (porque ahora incluye su decorador) y conserva el prefijo sigue resolviendo el ancla. `resolve_relevance` devuelve `{query_id: {chunk_id: grado}}`, el formato que consume `metrics.py`.

@@ -14,10 +14,10 @@ class InstalledModel:
     capabilities: tuple[str, ...] = ()       # solo lo informa Ollama
 
 
-def installed_models(engine: str) -> list[InstalledModel]:
+def installed_models(engine: str, **ollama_options) -> list[InstalledModel]:
     """Los modelos ya descargados que pueden generar respuestas con ese motor."""
     if engine == "ollama":
-        return [model for model in _ollama_models() if _generates(model)]
+        return [model for model in _ollama_models(**ollama_options) if _generates(model)]
     if not model_paths.MODELS_DIR.is_dir():
         return []
     models = []
@@ -83,9 +83,9 @@ def _find(name: str) -> InstalledModel | None:
     return next((m for m in _ollama_models() if is_same_model(m.name, name)), None)
 
 
-def _ollama_models() -> list[InstalledModel]:
+def _ollama_models(**options) -> list[InstalledModel]:
     return [InstalledModel(m["name"], m["size"], tuple(m.get("capabilities", ())))
-            for m in ollama.list_models()]
+            for m in ollama.list_models(**options)]
 
 
 def _generates(model: InstalledModel) -> bool:

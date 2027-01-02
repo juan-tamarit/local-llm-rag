@@ -6,14 +6,13 @@ from queue import Empty, Queue
 from threading import Thread
 from typing import Iterator
 
-from src.embeddings.vector_store import VectorStore
+from src.asking import (MODES, NO_SOURCES_NOTICE, file_left_out_notice, manuals_retriever,
+                        without_manuals_notice)
 from src.generation.base import GenerationConfig, GenerationResult, Mode
 from src.index_access import DEFAULT_INDEX_DIR, NoManualsError, open_index
 from src.project import ProjectRetriever
 from src.retrieval.base import RetrievalResult
 from src.retrieval.hybrid import HybridRetriever
-
-MODES = {"consultor": Mode.CONSULTANT, "programador": Mode.PROGRAMMER}
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -57,10 +56,10 @@ def _run(question: str, args: argparse.Namespace) -> None:
     except NoManualsError as exc:
         if not project:
             raise
-        print(f"Aviso: respondo sin manuales. {exc}", file=sys.stderr)
+        print(f"Aviso: {without_manuals_notice(exc)}", file=sys.stderr)
         store = None
     try:
-        manuals = _manuals_retriever(store) if store else None
+        manuals = manuals_retriever(store) if store else None
         if project:
             project.manuals = manuals
         retriever = project or manuals
@@ -75,26 +74,9 @@ def _run(question: str, args: argparse.Namespace) -> None:
             store.close()
 
 
-def _manuals_retriever(store: VectorStore) -> HybridRetriever:
-    # Aquí y no arriba: carga torch, que tarda, y los errores del índice salen al momento.
-    from transformers.utils.logging import disable_progress_bar
-
-    from src.embeddings.embedder import Embedder
-
-    disable_progress_bar()  # la barra de carga del modelo se mezcla con la respuesta
-    return HybridRetriever(Embedder(), store)
-
-
 def _print_notices(project: ProjectRetriever | None) -> None:
     for notice in project.notices if project else []:
         print(f"Aviso: {notice}", file=sys.stderr)
-
-
-def _warn_if_file_left_out(project: ProjectRetriever | None, result: GenerationResult) -> None:
-    if project and project.requested and not any(
-            c.origin == "project" and c.source == project.requested for c in result.context_chunks):
-        print(f"Aviso: {project.requested} no ha cabido en lo que lee el modelo y la respuesta "
-              "no lo tiene en cuenta. Sube `contexto` en la configuración.", file=sys.stderr)
 
 
 def _print_answer(retriever: HybridRetriever | ProjectRetriever, question: str, mode: Mode,
@@ -115,7 +97,8 @@ def _print_answer(retriever: HybridRetriever | ProjectRetriever, question: str, 
                 answering = True
             else:
                 _print_sources(value, with_origin=bool(project))
-                _warn_if_file_left_out(project, value)
+                if notice := file_left_out_notice(project, value):
+                    print(f"Aviso: {notice}", file=sys.stderr)
     except BaseException:
         if answering:
             print(flush=True)  # el aviso del error no debe quedar pegado a la respuesta
@@ -160,7 +143,7 @@ def _read_in_background(pieces: Iterator[str]) -> Iterator[str]:
 def _print_sources(result: GenerationResult, with_origin: bool) -> None:
     print("\n")
     if not result.sources:
-        print("Aviso: la respuesta no cita ninguna fuente; compruébala antes de fiarte.")
+        print(f"Aviso: {NO_SOURCES_NOTICE}")
         return
     print("Fuentes:")
     for source in result.sources:

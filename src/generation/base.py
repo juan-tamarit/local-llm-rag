@@ -2,11 +2,49 @@
 from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
+from threading import Event, Lock
+from typing import Callable
 
 
 class Mode(str, Enum):
     PROGRAMMER = "programmer"
     CONSULTANT = "consultant"
+
+
+class Abandoned(Exception):
+    """Ya nadie espera la respuesta: se deja a medias."""
+
+
+class Cancellation:
+    """Aviso de que ya nadie espera la respuesta; se puede dar desde cualquier hilo."""
+
+    def __init__(self):
+        self._event = Event()
+        self._lock = Lock()
+        self._callbacks: list[Callable[[], None]] = []
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def raise_if_cancelled(self) -> None:
+        if self.cancelled:
+            raise Abandoned
+
+    def on_cancel(self, callback: Callable[[], None]) -> None:
+        """Se llama al cancelar, o ahora mismo si ya se ha cancelado."""
+        with self._lock:
+            if not self.cancelled:
+                self._callbacks.append(callback)
+                return
+        callback()
+
+    def cancel(self) -> None:
+        with self._lock:
+            self._event.set()
+            callbacks, self._callbacks = self._callbacks, []
+        for callback in callbacks:
+            callback()
 
 
 @dataclass(frozen=True)
