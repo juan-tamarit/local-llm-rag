@@ -218,9 +218,14 @@ class Library:
         self._errors.pop(name, None)
         # Primero el índice: un corte deja el archivo, que se vuelve a indexar, o un documento a
         # medias, que no se busca. La primera tanda ahora y el resto, en segundo plano.
-        points = self.assistant.start_change(document_id)
-        if points:
-            self.assistant.delete_points(document_id, points[:WRITE_BATCH])
+        try:
+            points = self.assistant.start_change(document_id)
+            if points:
+                self.assistant.delete_points(document_id, points[:WRITE_BATCH])
+        except Exception:
+            if path:
+                self._queue(name)  # como con el archivo abierto: que no se quede oculto
+            raise
         try:
             if path:
                 path.unlink(missing_ok=True)

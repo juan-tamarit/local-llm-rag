@@ -988,3 +988,23 @@ def test_what_is_inside_a_linked_folder_is_not_offered_for_changes(client, docs,
 
     assert wait_for(client, "enlace/dentro.md", "listo")["modificable"] is False
     assert listing(client)["suelto.md"]["modificable"] is True
+
+
+def test_a_removal_that_the_index_rejects_leaves_the_document_searchable(client, monkeypatch):
+    put(client, "a.md")
+    wait_for(client, "a.md", "listo")
+    delete_points, refused = VectorStore.delete_points, Event()
+
+    def once(store, ids):
+        if not refused.is_set():
+            refused.set()
+            raise OSError("disco lleno")
+        delete_points(store, ids)
+
+    monkeypatch.setattr(VectorStore, "delete_points", once)
+
+    response = client.delete("/api/documentos/a.md")
+
+    assert response.status_code == 503 and "disco lleno" in response.json()["error"]
+    client.app.state.library._worker.submit(lambda: None).result(10)  # sin pedir la lista
+    assert found_texts(client) == ["# Titulo\n\nLa berenjena es morada."]
