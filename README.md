@@ -139,6 +139,9 @@ ejecución, la siguiente termina el trabajo. Se omiten los formatos sin lector y
 carpetas ocultas, de entornos, dependencias y cachés; los archivos que no se puedan
 leer se listan al final.
 
+Tras actualizar el programa, si ha cambiado cómo se leen o trocean los documentos, se
+vuelven a procesar todos una vez: con esta orden o, con la API, al arrancar `servir`.
+
 Si la carpeta no existe, está vacía o es otra (ningún documento del índice está en
 ella), el índice no se toca. Para borrar a propósito lo que tenía, añade `--prune`.
 
@@ -386,12 +389,14 @@ acentos codificados como en cualquier URL). Se admiten los formatos con lector (
 Windows no permita, carpetas que la ingesta se salta, enlaces, ni escribir un nombre que ya
 existe con otras mayúsculas. Lo de `manuales/` (y cualquier carpeta de manuales
 descargados) se lista con `"modificable": false` y no se sube ni se quita suelto: rompería
-su actualización.
+su actualización. Si falta el archivo de uno ya indexado, sí se puede quitar.
 
 `estado` es `pendiente`, `procesando`, `listo` o `error` (con `motivo`); `fragmentos` es lo
-que hay ahora en las búsquedas y `bytes`, lo que ocupa el archivo. Se procesa de un documento en uno, en segundo plano, y
-mientras tanto se puede preguntar. Si una versión nueva no se puede leer, se conserva la
-anterior en las búsquedas (una sin texto sí la quita). Lo que quede a medias al cerrar el
+que hay ahora en las búsquedas y `bytes`, lo que ocupa el archivo. Se procesa de un
+documento en uno, en segundo plano, y mientras tanto se puede preguntar. Un archivo vacío se
+rechaza con 400. Si una versión nueva no se puede leer, se conserva la anterior en las
+búsquedas (una sin texto sí la quita). Si el modelo de embeddings no carga (por ejemplo, sin
+conexión la primera vez), quedan en `pendiente` y se reintentan al pedir la lista. Lo que quede a medias al cerrar el
 servidor se retoma al arrancarlo, y también se procesa lo que copies a mano en la carpeta.
 Si borras a mano un archivo, aparece en `error` hasta que lo quites con `DELETE`.
 

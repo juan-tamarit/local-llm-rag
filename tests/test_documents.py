@@ -645,7 +645,6 @@ def test_closing_does_not_wait_for_a_document_being_read(index, docs, endless_re
 windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows no deja tocar un archivo abierto")
 
 
-
 @windows_only
 def test_a_file_open_elsewhere_is_not_removed_and_stays_searchable(client, docs):
     put(client, "a.md")
@@ -659,7 +658,6 @@ def test_a_file_open_elsewhere_is_not_removed_and_stays_searchable(client, docs)
     assert found_texts(client) == ["# Titulo\n\nLa berenjena es morada."]
 
 
-
 @windows_only
 def test_a_file_open_elsewhere_is_not_replaced(client, docs):
     put(client, "a.md", b"viejo")
@@ -670,7 +668,6 @@ def test_a_file_open_elsewhere_is_not_replaced(client, docs):
 
     assert response.status_code == 409 and "abierto en otro programa" in response.json()["error"]
     assert (docs / "a.md").read_bytes() == b"viejo"
-
 
 
 def test_a_model_that_does_not_load_leaves_the_document_pending(client, monkeypatch):
@@ -692,7 +689,6 @@ def test_a_model_that_does_not_load_leaves_the_document_pending(client, monkeypa
     wait_for(client, "a.md", "listo")
 
 
-
 @windows_only
 def test_a_leftover_that_cannot_be_deleted_does_not_stop_the_pending_work(index, docs):
     docs.mkdir()
@@ -706,7 +702,6 @@ def test_a_leftover_that_cannot_be_deleted_does_not_stop_the_pending_work(index,
             time.sleep(0.02)
 
 
-
 def test_an_empty_upload_does_not_replace_the_document(client, docs):
     put(client, "a.md", b"entero")
 
@@ -715,7 +710,6 @@ def test_an_empty_upload_does_not_replace_the_document(client, docs):
     assert response.status_code == 400 and "vacío" in response.json()["error"]
     assert (docs / "a.md").read_bytes() == b"entero"
     assert sorted(p.name for p in docs.iterdir()) == ["a.md"]
-
 
 
 def test_a_manual_whose_file_is_gone_can_be_removed(client, docs):
@@ -727,7 +721,6 @@ def test_a_manual_whose_file_is_gone_can_be_removed(client, docs):
 
     assert listing(client)["manuales/a.md"]["modificable"] is True
     assert client.delete("/api/documentos/manuales/a.md").status_code == 200
-
 
 
 def test_a_name_the_api_does_not_accept_is_not_offered_for_changes(client, docs, monkeypatch):
@@ -742,7 +735,6 @@ def test_a_name_the_api_does_not_accept_is_not_offered_for_changes(client, docs,
     (docs / name).unlink()
     found = listing(client)[name]
     assert found["modificable"] is False and "scripts.ingest" in found["motivo"]
-
 
 
 def test_without_documents_the_api_does_not_advise_the_ingest_script(client):
