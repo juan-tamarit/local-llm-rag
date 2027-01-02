@@ -289,7 +289,7 @@ def test_two_uploads_of_the_same_name_at_once_keep_one_whole(client, docs):
 
 
 @pytest.mark.parametrize("name, content, reason", [
-    ("vacio.md", b"", "No tiene texto"),
+    ("vacio.md", b"\n", "No tiene texto"),
     ("roto.pdf", b"esto no es un PDF", "No se ha podido leer"),
     ("roto.docx", b"esto no es un Word", "No se ha podido leer"),
 ])
@@ -704,3 +704,14 @@ def test_a_leftover_that_cannot_be_deleted_does_not_stop_the_pending_work(index,
         while not embedded("berenjena"):
             assert time.monotonic() < deadline, "no se ha retomado sin que nadie pregunte"
             time.sleep(0.02)
+
+
+
+def test_an_empty_upload_does_not_replace_the_document(client, docs):
+    put(client, "a.md", b"entero")
+
+    response = put(client, "a.md", b"", sustituir="true")
+
+    assert response.status_code == 400 and "vacío" in response.json()["error"]
+    assert (docs / "a.md").read_bytes() == b"entero"
+    assert sorted(p.name for p in docs.iterdir()) == ["a.md"]

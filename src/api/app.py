@@ -42,6 +42,7 @@ MAX_BODY_BYTES = 2_000_000
 MAX_DOCUMENT_BYTES = 50_000_000
 DOCUMENTS = "/api/documentos"
 TOO_BIG = f"El documento es demasiado grande (máximo {MAX_DOCUMENT_BYTES // 1_000_000} MB)."
+EMPTY_UPLOAD = "El documento está vacío: no se ha guardado nada."
 CUT_UPLOAD = "La subida se ha cortado: no se ha guardado nada."
 REFUSALS = {404: "No existe esa dirección.", 405: "Esa dirección no admite ese método.",
             413: "La petición es demasiado grande."}
@@ -137,6 +138,8 @@ async def _receive(request: Request, documents: library.Library, name: str, repl
                 if size > MAX_DOCUMENT_BYTES:
                     raise DocumentError(413, TOO_BIG)
                 upload.write(piece)
+        if not size:  # sustituiría un documento por nada, por un fallo de quien lo envía
+            raise DocumentError(400, EMPTY_UPLOAD)
         await run_in_threadpool(documents.add, name, path, replace)
     except ClientDisconnect:
         raise DocumentError(400, CUT_UPLOAD) from None
