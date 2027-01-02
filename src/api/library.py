@@ -96,7 +96,7 @@ class Library:
     # esperar la lectura, se quedaría esperándose a sí mismo.
 
     def _stop(self) -> None:
-        self._closing = True  # el documento en marcha se deja entre dos lotes
+        self._closing = True  # el documento en marcha se deja a medias: se corta su lectura o entre dos tandas
 
     def _resume(self) -> None:
         try:
