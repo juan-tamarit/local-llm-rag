@@ -28,12 +28,12 @@ class FakeLLM:
         self.truncated = False
         self.messages = None
 
-    def generate(self, messages, max_new_tokens):
+    def generate_stream(self, messages, max_new_tokens):
         self.messages = messages
         if self.during:
             self.during()
+        yield from self.answer.splitlines(keepends=True)
         self.truncated = self.cut
-        return self.answer
 
 
 class WordCounter:
@@ -61,7 +61,7 @@ def project(tmp_path):
 def run(project, monkeypatch, capsys):
     """Ejecuta `cambiar` y devuelve (código de salida, salida, errores)."""
     def run(answer=GUARD, reply="s", file="media.py", llm=None, terminal=True,
-            config=GenerationConfig()):
+            config=GenerationConfig(), root=project):
         llm = llm or FakeLLM(answer)
         monkeypatch.setattr("src.generation.engine.load_generator",
                             lambda: (llm, WordCounter(), config))
@@ -77,7 +77,7 @@ def run(project, monkeypatch, capsys):
         monkeypatch.setattr("builtins.input", ask)
         code = 0
         try:
-            change_cli.main([str(file), "no dividas entre cero", "--proyecto", str(project)])
+            change_cli.main([str(file), "no dividas entre cero", "--proyecto", str(root)])
         except SystemExit as exc:
             code = exc.code
         captured = capsys.readouterr()
@@ -208,6 +208,13 @@ def test_added_and_removed_lines_follow_the_neighbouring_line_ending():
     assert change.apply_edit(data, ["b"], []) == b"a\r\nc"
 
 
+@pytest.mark.parametrize("data, expected", [(b"uno\r\ndos\n", b"uno\r\n"),
+                                            (b"uno\ndos\r\n", b"uno\n"),
+                                            (b"uno\r\ndos", b"uno")])
+def test_removing_the_last_line_keeps_the_previous_ending(data, expected):
+    assert change.apply_edit(data, ["dos"], []) == expected
+
+
 @pytest.mark.parametrize("data", [b"a = '\xf1'\n", "a = 1\n".encode("utf-16"),
                                   b"# -*- coding: latin-1 -*-\na = 1\n"])
 def test_refuses_encodings_it_cannot_keep(project, run, data):
@@ -272,6 +279,31 @@ def test_never_touches_what_is_outside_or_secret(project, run, tmp_path, file):
     assert code and errors and llm.messages is None
     for path in ("../fuera.py", ".env", ".git/config", "secrets/a.py", "media.py"):
         assert (project / path).read_bytes() == CODE
+
+
+@pytest.mark.parametrize("folder, name", [("secrets", "prod.py"), (".ssh", "config"),
+                                          ("Secrets/dentro", "a.py"), (".docker", "config.json")])
+def test_never_writes_in_a_secret_folder_even_from_inside_it(project, run, tmp_path, folder, name):
+    inside = tmp_path / folder
+    inside.mkdir(parents=True)
+    (inside / name).write_bytes(CODE)
+    llm = FakeLLM(GUARD)
+
+    code, _, errors = run(file=name, llm=llm, root=inside)
+
+    assert code and "carpeta de secretos" in errors and llm.messages is None
+    assert (inside / name).read_bytes() == CODE
+
+
+def test_secret_words_in_folders_outside_the_project_do_not_block(run, tmp_path):
+    inside = tmp_path / "password-manager" / "credentials" / ".docker"
+    inside.mkdir(parents=True)
+    (inside / "media.py").write_bytes(CODE)
+
+    code, _, errors = run(root=inside)
+
+    assert code == 0, errors
+    assert (inside / "media.py").read_bytes() == GUARDED
 
 
 def link_folder(link, target):
@@ -347,6 +379,55 @@ def test_a_failed_write_leaves_the_original_and_no_leftovers(project, run, monke
     assert code and "disco lleno" in errors
     assert (project / "media.py").read_bytes() == CODE
     assert leftovers(project) == ["media.py"]
+
+
+def test_checks_again_right_before_replacing(project, run, monkeypatch):
+    fsync = os.fsync
+
+    def change_meanwhile(descriptor):
+        fsync(descriptor)
+        (project / "media.py").write_bytes(CODE + b"# otro\n")
+
+    monkeypatch.setattr(os, "fsync", change_meanwhile)
+
+    code, _, errors = run()
+
+    assert code and "ha cambiado" in errors
+    assert (project / "media.py").read_bytes() == CODE + b"# otro\n"
+    assert leftovers(project) == ["media.py"]
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_the_cancel_message_says_whether_it_was_written(project, run, monkeypatch, written):
+    replace = os.replace
+
+    def interrupted(source, target):
+        if written:
+            replace(source, target)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "replace", interrupted)
+
+    code, _, errors = run()
+
+    assert code and (project / "media.py").read_bytes() == (GUARDED if written else CODE)
+    assert ("ya estaba aplicado" in errors) == written
+    assert ("No se ha cambiado nada" in errors) != written
+
+
+def test_an_error_of_several_lines_keeps_them(run, monkeypatch):
+    def fail(*args):
+        raise RuntimeError("git no deja leer.\n    git config --add safe.directory x")
+
+    monkeypatch.setattr(change, "check_target", fail)
+
+    _, _, errors = run()
+
+    assert "leer.\n    git config" in errors and "U+000A" not in errors
+
+
+def test_a_syntax_error_without_line_does_not_name_one():
+    assert "None" not in change.syntax_error(b"x = 1\0\n")
 
 
 def test_keeps_the_permissions(project, run):

@@ -224,7 +224,7 @@ def read_files(root: Path, notices: list[str], extensions: set[str], file: Path 
                before_each_file=lambda: None) -> dict[str, str | None]:
     """Los archivos del proyecto con esas extensiones, más el pedido: ruta relativa -> texto,
     o None si no se puede leer. Es la única puerta por la que se lee el proyecto."""
-    paths = {p for p in _project_files(root, notices) if p.suffix.lower() in extensions
+    paths = {p for p in project_files(root, notices) if p.suffix.lower() in extensions
              and not _is_installed(root, p)}
     if file:
         paths.add(file)
@@ -255,7 +255,7 @@ def resolve_file(root: Path, file: Path) -> Path:
     return path.resolve()
 
 
-def _project_files(root: Path, notices: list[str]) -> list[Path]:
+def project_files(root: Path, notices: list[str]) -> list[Path]:
     """En git, los archivos versionados y los nuevos no ignorados; fuera, todo menos dependencias."""
     git = _git_program(root)
     try:

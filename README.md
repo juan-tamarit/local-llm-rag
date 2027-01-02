@@ -288,9 +288,15 @@ solo sitio: el modelo se equivoca, así que lee las diferencias.
   una vez: o queda el archivo nuevo o queda el anterior.
 - No se escribe fuera del proyecto, en secretos (los mismos que no se leen), a
   través de enlaces, en archivos de solo lectura o con varios nombres (enlaces
-  duros), ni en rutas de red (tampoco unidades de red).
+  duros), ni en rutas de red (tampoco unidades de red). Tampoco se escribe si
+  alguna carpeta de la ruta completa es de secretos (`.ssh`, `secrets`…), aunque
+  ejecutes la orden desde dentro.
 - Un archivo que git ignora se puede cambiar, pero se avisa: git no podrá
   devolverte lo que había.
+- El aviso solo sale con lo ignorado: tampoco podrás recuperar con git un archivo
+  nuevo sin añadir ni los cambios sin confirmar.
+- En Windows, al sustituir el archivo se pierden sus flujos alternativos y el
+  atributo de comprimido.
 
 ## Preguntar desde otros programas (API local)
 

@@ -9,7 +9,7 @@ import tokenize
 import warnings
 from pathlib import Path
 
-from src.project import resolve_file
+from src.project import SECRET_DIRS, resolve_file
 
 # Un fragmento actual y uno nuevo: se comprueba con exactitud y no obliga a repetir el archivo.
 EDIT_FORMAT = """<<<<<<< SEARCH
@@ -63,9 +63,9 @@ def apply_edit(data: bytes, old: list[str], new: list[str]) -> bytes:
                    _ending(lines[0]) or "\n")
     replaced = _replace_lines(lines[start:start + size], old, new, default)
     result = lines[:start] + replaced + lines[start + size:]
-    # El archivo acaba como acababa: con salto final o sin él.
-    if result and start + size == len(lines):
-        result[-1] = _without_ending(result[-1]) + _ending(lines[-1])
+    # Un archivo sin salto final sigue sin él. Si lo tenía, cada línea ya trae el suyo.
+    if result and not _ending(lines[-1]):
+        result[-1] = _without_ending(result[-1])
     try:
         return bom + "".join(result).encode("utf-8")
     except UnicodeEncodeError as exc:
@@ -116,7 +116,7 @@ def syntax_error(data: bytes) -> str | None:
             warnings.simplefilter("ignore")
             compile(data, "<archivo>", "exec", dont_inherit=True)
     except SyntaxError as exc:
-        return f"{exc.msg}, línea {exc.lineno}"
+        return f"{exc.msg}, línea {exc.lineno}" if exc.lineno else exc.msg
     except (ValueError, RecursionError, MemoryError) as exc:
         return str(exc) or "código demasiado anidado"
     return None
@@ -133,6 +133,7 @@ def check_target(root: Path, file: Path) -> Path:
     if os.name == "nt" and ":" in str(requested)[len(requested.drive):]:
         raise CannotApply(f"{requested} nombra un flujo alternativo de un archivo.")
     path = resolve_file(root, file)  # fuera del proyecto, secretos, binarios y tamaño
+    _refuse_secret_folders(path)
     _refuse_links(root, requested)
     info = path.stat()
     if info.st_nlink > 1:
@@ -140,6 +141,15 @@ def check_target(root: Path, file: Path) -> Path:
     if not info.st_mode & stat.S_IWUSR or not os.access(path, os.W_OK):
         raise CannotApply(f"{path} es de solo lectura.")
     return path
+
+
+def _refuse_secret_folders(path: Path) -> None:
+    """resolve_file solo mira de la carpeta del proyecto hacia dentro, y esa carpeta puede ser
+    ya una de secretos."""
+    folders = [part.lower() for part in path.parent.parts]
+    docker = folders[-1:] == [".docker"] and path.name.lower() == "config.json"
+    if docker or not SECRET_DIRS.isdisjoint(folders):
+        raise CannotApply(f"{path} está en una carpeta de secretos y ahí no se escribe.")
 
 
 def _refuse_links(root: Path, path: Path) -> None:
