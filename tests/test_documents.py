@@ -690,3 +690,17 @@ def test_a_model_that_does_not_load_leaves_the_document_pending(client, monkeypa
     working.set()
 
     wait_for(client, "a.md", "listo")
+
+
+
+@windows_only
+def test_a_leftover_that_cannot_be_deleted_does_not_stop_the_pending_work(index, docs):
+    docs.mkdir()
+    (docs / ".subida-abc.parcial").write_bytes(b"medio")
+    (docs / "a.md").write_text("# A\n\nberenjena", encoding="utf-8")
+
+    with open(docs / ".subida-abc.parcial", "rb"), serve(index, docs):
+        deadline = time.monotonic() + 10
+        while not embedded("berenjena"):
+            assert time.monotonic() < deadline, "no se ha retomado sin que nadie pregunte"
+            time.sleep(0.02)

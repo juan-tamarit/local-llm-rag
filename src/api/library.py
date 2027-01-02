@@ -90,7 +90,8 @@ class Library:
     def _resume(self) -> None:
         try:
             for leftover in self.root.glob(f"{UPLOAD_PREFIX}*{UPLOAD_SUFFIX}"):
-                leftover.unlink()
+                with suppress(OSError):  # abierto en otro programa: se queda para otra vez
+                    leftover.unlink()
             if self._files()[0]:
                 self._list()
                 if not self._pending:  # sin nada que hacer, el índice queda libre para la terminal
