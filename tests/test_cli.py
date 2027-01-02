@@ -29,6 +29,7 @@ class FakeLLM:
     def __init__(self, pieces):
         self.pieces = pieces
         self.messages = None
+        self.truncated = False
 
     def generate_stream(self, messages, max_new_tokens):
         self.messages = messages
@@ -94,6 +95,17 @@ def test_answer_without_citations_is_warned(index, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Aviso: la respuesta no cita ninguna fuente" in out
     assert "Fuentes:" not in out
+
+
+@pytest.mark.parametrize("truncated", [True, False])
+def test_answer_cut_at_the_length_limit_is_warned(index, monkeypatch, capsys, truncated):
+    use_generator(monkeypatch, "Vale 60 [S1].").truncated = truncated
+
+    ask(index, "¿Qué k usa?")
+
+    out, err = capsys.readouterr()
+    assert out == "Vale 60 [S1].\n\nFuentes:\n[S1] docs/fusión.md, líneas 3-7\n"
+    assert ("la respuesta está incompleta" in err and "`respuesta`" in err) == truncated
 
 
 @pytest.mark.parametrize("args, mode", [([], "CONSULTANT"), (["--modo", "programador"], "PROGRAMMER")])
