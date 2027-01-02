@@ -27,9 +27,10 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_DOCS_DIR = ROOT / "data" / "documents"
 UPLOAD_PREFIX, UPLOAD_SUFFIX = ".subida-", ".parcial"  # sin lector: la ingesta no lo ve
-# Fragmentos que se vectorizan de una vez: una pregunta espera como mucho un lote (0,3 s en CPU)
-# y, tras cada documento terminado, que se rehaga la búsqueda por palabras.
-BATCH_SIZE = 8
+# Lo que hace de una vez en el hilo del índice, y por tanto lo que puede esperar quien pregunta
+# (además de que se rehaga la búsqueda por palabras cuando algo ha cambiado).
+BATCH_SIZE = 8  # fragmentos que se vectorizan (0,3 s en CPU)
+WRITE_BATCH = 64  # fragmentos que se guardan o se borran
 NO_TEXT = "No tiene texto que indexar."
 UNREADABLE = "No se ha podido leer: está dañado, protegido o no es del formato que dice su extensión."
 NOT_OPENED = "No se puede abrir el archivo. Comprueba que ningún programa lo tiene bloqueado."
@@ -114,10 +115,14 @@ class Library:
         found = [self._describe(name, path, stats.get(path), indexed.get(name))
                  for name, path in files.items()]
         hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable)
-        found += [self._entry(name, "error", None, document,
-                              GONE if _is_accepted(name) else GONE_UNREMOVABLE)
-                  for name, document in indexed.items()
-                  if name not in files and not name.startswith(hidden)]
+        for name, document in indexed.items():
+            if name in files or name.startswith(hidden):
+                continue
+            if not is_partial(document):
+                reason = GONE if _is_accepted(name) else GONE_UNREMOVABLE
+                found.append(self._entry(name, "error", None, document, reason))
+            elif name not in self._pending:  # un borrado que se quedó a medias: se termina
+                self._queue(name, self._discard)
         return sorted(found, key=lambda entry: entry["archivo"])
 
     def _describe(self, name: str, path: Path, stat: os.stat_result | None,
@@ -144,7 +149,7 @@ class Library:
     def _entry(self, name: str, state: str, size: int | None, document: dict | None,
                reason: str | None = None) -> dict:
         return {"archivo": name, "estado": state, "bytes": size,
-                "fragmentos": document["chunks"] if document else 0,
+                "fragmentos": document["chunks"] if document and not is_partial(document) else 0,
                 "motivo": reason,
                 # Un manual cuyo archivo ya no está sí se puede quitar del índice.
                 "modificable": _is_accepted(name) and (size is None or not is_managed(self.root, name))}
@@ -187,20 +192,21 @@ class Library:
             if exc.status != 409:
                 raise
             path = None  # en el disco se escribe distinto: ese archivo no es este documento
-        in_index = document_id in self.assistant.indexed_documents()
+        document = self.assistant.indexed_documents().get(document_id)
         if path and path.exists():
             if is_managed(self.root, name):
                 raise DocumentError(403, _managed_message())
             if not path.is_file():
                 raise DocumentError(404, "No existe ese documento.")
-        elif not in_index:
+        elif not document or is_partial(document):  # a medias y sin archivo: ya se está quitando
             raise DocumentError(404, "No existe ese documento.")
         self._pending.pop(name, None)
         self._errors.pop(name, None)
-        # Primero el índice: un corte deja el archivo, que se vuelve a indexar, y no fragmentos
-        # de un documento que ya no existe.
-        if in_index:
-            self.assistant.remove_document(document_id)
+        # Primero el índice: un corte deja el archivo, que se vuelve a indexar, o un documento a
+        # medias, que no se busca. La primera tanda ahora y el resto, en segundo plano.
+        points = self.assistant.start_change(document_id)
+        if points:
+            self.assistant.delete_points(document_id, points[:WRITE_BATCH])
         try:
             if path:
                 path.unlink(missing_ok=True)
@@ -208,12 +214,14 @@ class Library:
             self._queue(name)  # sigue en la biblioteca: que no se quede fuera de las búsquedas
             raise DocumentError(409, f"«{name}» está abierto en otro programa. Ciérralo y "
                                      "vuelve a quitarlo.") from None
+        if points[WRITE_BATCH:]:
+            self._queue(name, self._discard)
 
-    def _queue(self, name: str) -> None:
+    def _queue(self, name: str, work=None) -> None:
         job = self._pending[name] = object()
         self._errors.pop(name, None)
         if not self._closing:
-            self._worker.submit(self._process, name, job)
+            self._worker.submit(work or self._process, name, job)
 
     def _stale(self, name: str, job: object) -> bool:
         """Si el encargo ya no vale: se ha quitado o sustituido, o el servidor se cierra."""
@@ -248,7 +256,7 @@ class Library:
                 except Exception as exc:
                     # Ya como texto: guardar la excepción dejaría abierto el archivo.
                     logger.warning("No se ha podido leer %s: %s", name, repr(exc))
-                    on_index(self._fail, name, job, digest, UNREADABLE)
+                    self._give_up(name, job, digest, UNREADABLE)
                     return
             if chunks is None:
                 return
@@ -265,14 +273,14 @@ class Library:
                     return
                 texts = [chunk.content for chunk in chunks[start:start + BATCH_SIZE]]
                 vectors += on_index(self.assistant.embed, texts)
-            on_index(self._publish, name, job, digest, chunks, vectors)
+            self._publish(name, job, digest, chunks, vectors)
         except IndexUnavailableError as exc:  # no es culpa del documento: se reintentará
             logger.warning("%s sigue pendiente: %s", name, exc)
             on_index(self._forget, name, job)
         except Exception:
             logger.exception("Fallo al procesar %s", name)
             digest = digest or self._hashes.get(name, (None, None))[1]
-            on_index(self._fail, name, job, digest, NOT_PROCESSED)
+            self._give_up(name, job, digest, NOT_PROCESSED)
 
     def _unless_stale(self, name: str, job: object, work):
         """El resultado de `work`, o None si el encargo deja de valer y se corta a medias."""
@@ -304,27 +312,63 @@ class Library:
             # lectura, con el archivo abierto: Windows no dejaría borrar la copia temporal.
             del result
 
-    def _publish(self, name: str, job: object, digest: str, chunks: list, vectors: list) -> None:
+    def _step(self, name: str, job: object, task, *args) -> bool:
+        """Un paso corto en el hilo del índice, si el encargo sigue vigente."""
         if self._stale(name, job):
-            return
-        self.assistant.replace_document(
-            document_id_from_source(name), chunks, vectors,
-            {"content_hash": digest, "index_version": self._version,
-             "document_chunks": len(chunks)})
-        if chunks:
-            del self._pending[name]
-        else:
-            self._fail(name, job, digest, NO_TEXT)
+            return False
+        task(*args)
+        return True
 
-    def _fail(self, name: str, job: object, digest: str | None, reason: str) -> None:
-        if self._stale(name, job):
+    def _clear(self, name: str, job: object) -> bool:
+        """Borra por tandas lo indexado de un documento; False si el encargo deja de valer."""
+        on_index = self.assistant.on_index
+        document_id = document_id_from_source(name)
+        points = []
+        if not on_index(self._step, name, job,
+                        lambda: points.extend(self.assistant.start_change(document_id))):
+            return False
+        return all(on_index(self._step, name, job, self.assistant.delete_points, document_id,
+                            points[start:start + WRITE_BATCH])
+                   for start in range(0, len(points), WRITE_BATCH))
+
+    def _discard(self, name: str, job: object) -> None:
+        """Termina de quitar del índice un documento cuyo archivo ya no está."""
+        try:
+            self._clear(name, job)
+        finally:
+            self.assistant.on_index(self._forget, name, job)
+
+    def _publish(self, name: str, job: object, digest: str, chunks: list, vectors: list) -> None:
+        """Cambia por tandas la versión indexada; hasta la última, el documento no se busca."""
+        if not self._clear(name, job):
             return
+        on_index = self.assistant.on_index
+        document_id = document_id_from_source(name)
+        payload = {"content_hash": digest, "index_version": self._version,
+                   "document_chunks": len(chunks)}
+        for start in range(0, len(chunks), WRITE_BATCH):
+            end = start + WRITE_BATCH
+            if not on_index(self._step, name, job, self.assistant.add_chunks, document_id,
+                            chunks[start:end], vectors[start:end], payload):
+                return
+        if chunks:
+            on_index(self._step, name, job, self._pending.pop, name)
+        else:
+            on_index(self._step, name, job, self._fail, name, digest, NO_TEXT)
+
+    def _give_up(self, name: str, job: object, digest: str | None, reason: str) -> None:
+        # Como en la ingesta: la versión anterior se conserva, pero no un documento a medias.
+        document_id = document_id_from_source(name)
+        try:
+            if is_partial(self.assistant.on_index(self.assistant.indexed_documents).get(document_id)):
+                self._clear(name, job)
+        except Exception:  # se queda a medias, que no se busca
+            logger.exception("No se ha podido borrar lo que quedó a medias de %s", name)
+        self.assistant.on_index(self._step, name, job, self._fail, name, digest, reason)
+
+    def _fail(self, name: str, digest: str | None, reason: str) -> None:
         del self._pending[name]
         self._errors[name] = digest, reason
-        document_id = document_id_from_source(name)
-        # Como en la ingesta: la versión anterior se conserva, pero no un documento a medias.
-        if is_partial(self.assistant.indexed_documents().get(document_id)):
-            self.assistant.remove_document(document_id)
 
     def _forget(self, name: str, job: object) -> None:
         if not self._stale(name, job):

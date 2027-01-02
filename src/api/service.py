@@ -17,6 +17,7 @@ from src.index_access import NoManualsError, empty_index_error, open_index
 from src.model_choice import installed_models, is_same_model
 from src.model_paths import generator_engine, generator_model, model_settings
 from src.project import ProjectRetriever
+from src.sync import is_partial
 
 # (nombre del evento, datos)
 Emit = Callable[[str, dict], None]
@@ -63,33 +64,59 @@ class Assistant:
                 self._documents = self._open_store().list_documents()
             except NoManualsError:
                 return {}
+            self._hide_partial()
         return self._documents
 
     def embed(self, texts: list[str]) -> list:
         return self.load_manuals().embedder.embed_passages(texts)
 
-    def replace_document(self, document_id: str, chunks: list = (), vectors: list = (),
-                         payload: dict | None = None) -> None:
-        """Cambia de una vez los fragmentos de un documento; sin ellos, lo quita.
+    # El índice se escribe solo con estas tres, por tandas: mientras un documento no está
+    # entero no se busca, ni su versión anterior ni la nueva.
 
-        Es lo único que escribe en el índice, y crea el que falte.
-        """
-        store = self._open_store(create=True)
-        # Se olvida antes de escribir: si algo falla a medias, se vuelve a leer del índice.
-        documents, self._documents = self._documents, None
+    def start_change(self, document_id: str) -> list:
+        """Deja de buscar un documento y devuelve sus puntos, para borrarlos."""
+        document = self.indexed_documents().get(document_id)
+        if not document:
+            return []
+        document["document_chunks"] = -1  # a medias aunque aún no se haya borrado nada
+        self._hide_partial()
         self._words_outdated = True
-        store.delete_by_document(document_id)
-        if chunks:
-            store.add_chunks(chunks, vectors, payload)
-        if documents is None:
-            return
-        documents.pop(document_id, None)
-        if chunks:
-            documents[document_id] = {"source": chunks[0].source, "chunks": len(chunks), **payload}
-        self._documents = documents
+        return list(document["ids"])
 
-    def remove_document(self, document_id: str) -> None:
-        self.replace_document(document_id)
+    def delete_points(self, document_id: str, ids: list) -> None:
+        with self._writing(document_id) as documents:
+            self._store.delete_points(ids)
+            document = documents[document_id]
+            deleted = set(ids)
+            document["ids"] = [id_ for id_ in document["ids"] if id_ not in deleted]
+            document["chunks"] = len(document["ids"])
+            if not document["ids"]:
+                del documents[document_id]
+
+    def add_chunks(self, document_id: str, chunks: list, vectors: list, payload: dict) -> None:
+        """Una tanda de un documento; `payload` dice cuántos fragmentos tendrá entero."""
+        self._open_store(create=True)
+        with self._writing(document_id) as documents:
+            ids = self._store.add_chunks(chunks, vectors, payload)
+            ids = documents.get(document_id, {}).get("ids", []) + ids
+            documents[document_id] = {"source": chunks[0].source, "chunks": len(ids), "ids": ids,
+                                      **payload}
+        if len(ids) == payload["document_chunks"]:
+            self._words_outdated = True
+
+    @contextmanager
+    def _writing(self, document_id: str):
+        # Se olvida antes de escribir: si algo falla a medias, se vuelve a leer del índice.
+        documents = self.indexed_documents()
+        self._documents = None
+        self._store.hidden.setdefault(document_id, 0)
+        yield documents
+        self._documents = documents
+        self._hide_partial()
+
+    def _hide_partial(self) -> None:
+        self._store.hidden = {id_: document["chunks"]
+                              for id_, document in self._documents.items() if is_partial(document)}
 
     def close_unused_index(self) -> None:
         if not self._manuals:
@@ -190,12 +217,15 @@ class Assistant:
         """El buscador de los manuales, aunque el índice aún esté vacío o no exista."""
         # Sin documentos no se guarda nada: se vuelve a mirar en la siguiente pregunta.
         if not self._manuals:
-            self._manuals = manuals_retriever(self._open_store(create=True))
+            store = self._open_store(create=True)
+            self.indexed_documents()  # antes de buscar: lo que quedó a medias no se busca
+            self._manuals = manuals_retriever(store)
             self._words_outdated = False
         return self._manuals
 
     def _open_manuals(self):
         """Comprueba que hay dónde buscar."""
+        self.indexed_documents()
         if not self._open_store().count():
             raise empty_index_error(self.index_dir)
         self.load_manuals()

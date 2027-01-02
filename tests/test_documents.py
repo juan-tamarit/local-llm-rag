@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from src.api import app as api
 from src.api import document_names, library, service
 from src.embeddings.vector_store import VectorStore
+from src.retrieval.hybrid import HybridRetriever
 from src.sync import sync_library
 from tests.test_cli import VECTOR
 
@@ -342,7 +343,8 @@ def second_batch(assistant, task, args):
 
 
 def publishing_the_long_one(assistant, task, args):
-    return getattr(task, "__name__", "") == "_publish" and args[0] == "largo.md"
+    return (getattr(task, "__name__", "") == "_step" and args[0] == "largo.md"
+            and args[2] == assistant.add_chunks)
 
 
 @pytest.fixture
@@ -790,3 +792,166 @@ def test_a_pdf_removed_while_being_read_leaves_no_copy_behind(client, temporary,
     wait_for(client, "b.md", "listo")
 
     assert list(temporary.iterdir()) == []
+
+
+def versions(word, sections=6):
+    return "".join(f"# Parte {i}\n\n{word} {i}\n\n" for i in range(sections)).encode()
+
+
+def nth_step(operation, number=1, name="largo.md"):
+    """El momento antes de la tanda `number` de `operation` en un documento."""
+    seen = []
+
+    def at(assistant, task, args):
+        if (getattr(task, "__name__", "") == "_step" and args[0] == name
+                and args[2] == getattr(assistant, operation)):
+            seen.append(1)
+            return len(seen) == number
+        return False
+
+    return at
+
+
+@pytest.fixture
+def small_batches(monkeypatch):
+    monkeypatch.setattr(library, "WRITE_BATCH", 2)
+
+
+def with_old_version(client):
+    put(client, "otro.md")
+    put(client, "largo.md", versions("Vieja"))
+    wait_for(client, "otro.md", "listo")
+    wait_for(client, "largo.md", "listo")
+
+
+def only_the_other_is_found(client):
+    assert found_texts(client) == ["# Titulo\n\nLa berenjena es morada."]
+    assert lexical_hits(client, "Vieja") == lexical_hits(client, "Nueva") == []
+
+
+def test_a_document_half_published_is_not_found_in_any_version(client, monkeypatch, small_batches):
+    refreshes = []
+    refresh = HybridRetriever.refresh
+    monkeypatch.setattr(HybridRetriever, "refresh",
+                        lambda self: (refreshes.append(1), refresh(self))[1])
+    with_old_version(client)
+    held = hold_processing(monkeypatch, nth_step("add_chunks", 2))
+    put(client, "largo.md", versions("Nueva"), sustituir="true")
+    assert held.reached.wait(5)
+
+    found = listing(client)["largo.md"]
+    assert found["estado"] == "procesando" and found["fragmentos"] == 0
+    only_the_other_is_found(client)
+    refreshes.clear()
+    only_the_other_is_found(client)
+    assert not refreshes, "la búsqueda por palabras se rehace en cada pregunta"
+
+    held.release.set()
+    assert wait_for(client, "largo.md", "listo")["fragmentos"] == 6
+    assert len(lexical_hits(client, "Nueva")) == 6 and lexical_hits(client, "Vieja") == []
+    assert len(found_texts(client)) > 1
+
+
+def test_removing_between_two_batches_leaves_nothing(index, docs, monkeypatch, small_batches):
+    held = hold_processing(monkeypatch, nth_step("add_chunks", 2))
+    with serve(index, docs) as client:
+        put(client, "otro.md")
+        put(client, "largo.md", versions("Nueva"))
+        assert held.reached.wait(5)
+
+        assert client.delete("/api/documentos/largo.md").status_code == 200
+        held.release.set()
+        put(client, "ultimo.md")
+        wait_for(client, "ultimo.md", "listo")
+
+    assert indexed(client, index) == {"otro.md": 1, "ultimo.md": 1}
+
+
+def test_replacing_between_two_batches_keeps_only_the_last(index, docs, monkeypatch, small_batches):
+    held = hold_processing(monkeypatch, nth_step("add_chunks", 2))
+    with serve(index, docs) as client:
+        put(client, "largo.md", versions("Vieja"))
+        assert held.reached.wait(5)
+
+        put(client, "largo.md", versions("Nueva", 3), sustituir="true")
+        held.release.set()
+        assert wait_for(client, "largo.md", "listo")["fragmentos"] == 3
+        assert all("Nueva" in text for text in found_texts(client))
+
+    assert indexed(client, index) == {"largo.md": 3}
+
+
+def close_while_held(client, held):
+    documents = client.app.state.library
+    closing = Thread(target=documents.close)
+    closing.start()
+    deadline = time.monotonic() + 5
+    while not documents._closing:
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    held.release.set()
+    closing.join(10)
+    assert not closing.is_alive()
+
+
+def test_a_server_closed_between_two_batches_does_not_take_them_as_good(
+        index, docs, monkeypatch, small_batches):
+    """Deja en el índice lo mismo que matar el servidor."""
+    held = hold_processing(monkeypatch, nth_step("add_chunks", 2))
+    with serve(index, docs) as client:
+        put(client, "otro.md")
+        wait_for(client, "otro.md", "listo")
+        put(client, "largo.md", versions("Nueva"))
+        assert held.reached.wait(5)
+        close_while_held(client, held)
+    assert indexed(client, index) == {"otro.md": 1, "largo.md": 2}
+
+    held = hold_processing(monkeypatch, nth_step("add_chunks"))
+    with serve(index, docs) as client:
+        assert held.reached.wait(5)
+        only_the_other_is_found(client)
+        held.release.set()
+        assert wait_for(client, "largo.md", "listo")["fragmentos"] == 6
+
+
+def test_a_big_removal_is_finished_in_the_background_also_after_a_restart(
+        index, docs, monkeypatch, small_batches):
+    with serve(index, docs) as client:
+        with_old_version(client)
+        held = hold_processing(monkeypatch, nth_step("delete_points"))
+
+        assert client.delete("/api/documentos/largo.md").status_code == 200
+
+        assert held.reached.wait(5)
+        assert list(listing(client)) == ["otro.md"]
+        only_the_other_is_found(client)
+        assert client.delete("/api/documentos/largo.md").status_code == 404
+        close_while_held(client, held)
+    assert indexed(client, index) == {"otro.md": 1, "largo.md": 4}
+
+    monkeypatch.undo()
+    monkeypatch.setitem(sys.modules, "src.embeddings.embedder", SimpleNamespace(Embedder=Embedder))
+    monkeypatch.setattr(library, "WRITE_BATCH", 2)
+    with serve(index, docs) as client:
+        assert list(listing(client)) == ["otro.md"]
+        put(client, "ultimo.md")
+        wait_for(client, "ultimo.md", "listo")  # el borrado, que iba delante, ha terminado
+    assert indexed(client, index) == {"otro.md": 1, "ultimo.md": 1}
+
+
+def test_a_later_batch_that_fails_leaves_no_half_document(index, docs, monkeypatch, small_batches):
+    add_chunks, writes = VectorStore.add_chunks, []
+
+    def second_fails(store, chunks, vectors, payload=None):
+        writes.append(1)
+        if len(writes) == 2:
+            raise OSError("disco lleno")
+        return add_chunks(store, chunks, vectors, payload)
+
+    monkeypatch.setattr(VectorStore, "add_chunks", second_fails)
+    with serve(index, docs) as client:
+        put(client, "largo.md", versions("Nueva"))
+        assert wait_for(client, "largo.md", "error")["fragmentos"] == 0
+
+    assert indexed(client, index) == {}
+
