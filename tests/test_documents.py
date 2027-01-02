@@ -640,3 +640,20 @@ def test_closing_does_not_wait_for_a_document_being_read(index, docs, endless_re
 
     assert not closing.is_alive()
     assert endless_reading.stopped.is_set()
+
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows no deja tocar un archivo abierto")
+
+
+
+@windows_only
+def test_a_file_open_elsewhere_is_not_removed_and_stays_searchable(client, docs):
+    put(client, "a.md")
+    wait_for(client, "a.md", "listo")
+
+    with open(docs / "a.md", "rb"):
+        response = client.delete("/api/documentos/a.md")
+
+    assert response.status_code == 409 and "abierto en otro programa" in response.json()["error"]
+    client.app.state.library._worker.submit(lambda: None).result(10)  # sin pedir la lista
+    assert found_texts(client) == ["# Titulo\n\nLa berenjena es morada."]

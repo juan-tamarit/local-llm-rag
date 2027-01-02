@@ -197,6 +197,7 @@ class Library:
             if path:
                 path.unlink(missing_ok=True)
         except PermissionError:
+            self._queue(name)  # sigue en la biblioteca: que no se quede fuera de las búsquedas
             raise DocumentError(409, f"«{name}» está abierto en otro programa. Ciérralo y "
                                      "vuelve a quitarlo.") from None
 
