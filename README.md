@@ -102,6 +102,8 @@ contexto = 4096    # tokens que el modelo lee y escribe
 respuesta = 512    # parte de ese límite reservada a la respuesta
 ```
 
+Si una respuesta se corta al llegar a `respuesta`, se avisa al final.
+
 El generador también puede ejecutarse con Transformers, que necesita una gráfica
 NVIDIA con memoria suficiente. Cambia a la vez el motor y el modelo, porque cada
 motor nombra los modelos a su manera:

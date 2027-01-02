@@ -6,6 +6,8 @@ from src.retrieval.hybrid import HybridRetriever
 
 MODES = {"consultor": Mode.CONSULTANT, "programador": Mode.PROGRAMMER}
 NO_SOURCES_NOTICE = "la respuesta no cita ninguna fuente; compruébala antes de fiarte."
+TRUNCATED_NOTICE = ("la respuesta está incompleta: ha llegado al límite de longitud. Sube "
+                    "`respuesta` en la configuración.")
 
 
 def manuals_retriever(store: VectorStore) -> HybridRetriever:

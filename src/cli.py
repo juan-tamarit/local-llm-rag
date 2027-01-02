@@ -6,8 +6,8 @@ from queue import Empty, Queue
 from threading import Thread
 from typing import Iterator
 
-from src.asking import (MODES, NO_SOURCES_NOTICE, file_left_out_notice, manuals_retriever,
-                        without_manuals_notice)
+from src.asking import (MODES, NO_SOURCES_NOTICE, TRUNCATED_NOTICE, file_left_out_notice,
+                        manuals_retriever, without_manuals_notice)
 from src.generation.base import GenerationConfig, GenerationResult, Mode
 from src.index_access import DEFAULT_INDEX_DIR, NoManualsError, open_index
 from src.project import ProjectRetriever
@@ -99,6 +99,8 @@ def _print_answer(retriever: HybridRetriever | ProjectRetriever, question: str, 
                 _print_sources(value, with_origin=bool(project))
                 if notice := file_left_out_notice(project, value):
                     print(f"Aviso: {notice}", file=sys.stderr)
+                if llm.truncated:
+                    print(f"Aviso: {TRUNCATED_NOTICE}", file=sys.stderr)
     except BaseException:
         if answering:
             print(flush=True)  # el aviso del error no debe quedar pegado a la respuesta
