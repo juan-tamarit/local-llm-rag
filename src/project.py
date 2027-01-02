@@ -224,7 +224,7 @@ def read_files(root: Path, notices: list[str], extensions: set[str], file: Path 
                before_each_file=lambda: None) -> dict[str, str | None]:
     """Los archivos del proyecto con esas extensiones, más el pedido: ruta relativa -> texto,
     o None si no se puede leer. Es la única puerta por la que se lee el proyecto."""
-    paths = {p for p in _project_files(root, notices) if p.suffix.lower() in extensions
+    paths = {p for p in project_files(root, notices) if p.suffix.lower() in extensions
              and not _is_installed(root, p)}
     if file:
         paths.add(file)
@@ -255,7 +255,7 @@ def resolve_file(root: Path, file: Path) -> Path:
     return path.resolve()
 
 
-def _project_files(root: Path, notices: list[str]) -> list[Path]:
+def project_files(root: Path, notices: list[str]) -> list[Path]:
     """En git, los archivos versionados y los nuevos no ignorados; fuera, todo menos dependencias."""
     git = _git_program(root)
     try:
@@ -351,7 +351,7 @@ def _read_text(root: Path, path: Path) -> str:
         if not resolved.is_file():
             raise UnreadableFile(f"{path} no es un archivo.")
         # El nombre pedido y aquel al que lleve un enlace.
-        if _is_secret(Path(path.name)) or _is_secret(resolved.relative_to(root)):
+        if is_secret(Path(path.name)) or is_secret(resolved.relative_to(root)):
             raise UnreadableFile(f"{path} puede contener secretos y no se lee nunca.")
         with resolved.open("rb") as stream:
             data = stream.read(MAX_FILE_BYTES + 1)
@@ -367,7 +367,7 @@ def _read_text(root: Path, path: Path) -> str:
     return text
 
 
-def _is_secret(relative: Path) -> bool:
+def is_secret(relative: Path) -> bool:
     *folders, name = [part.lower() for part in relative.parts]
     if not SECRET_DIRS.isdisjoint(folders) or name in SECRET_DIRS:
         return True
