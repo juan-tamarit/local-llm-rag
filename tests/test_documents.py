@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from src.api import app as api
-from src.api import library, service
+from src.api import document_names, library, service
 from src.embeddings.vector_store import VectorStore
 from src.sync import sync_library
 from tests.test_cli import VECTOR
@@ -715,3 +715,39 @@ def test_an_empty_upload_does_not_replace_the_document(client, docs):
     assert response.status_code == 400 and "vacío" in response.json()["error"]
     assert (docs / "a.md").read_bytes() == b"entero"
     assert sorted(p.name for p in docs.iterdir()) == ["a.md"]
+
+
+
+def test_a_manual_whose_file_is_gone_can_be_removed(client, docs):
+    folder = docs / "manuales"
+    folder.mkdir(parents=True)
+    (folder / "a.md").write_text("# A\n\nuno", encoding="utf-8")
+    assert wait_for(client, "manuales/a.md", "listo")["modificable"] is False
+    (folder / "a.md").unlink()
+
+    assert listing(client)["manuales/a.md"]["modificable"] is True
+    assert client.delete("/api/documentos/manuales/a.md").status_code == 200
+
+
+
+def test_a_name_the_api_does_not_accept_is_not_offered_for_changes(client, docs, monkeypatch):
+    # Más de 200 caracteres no caben en la ruta temporal de Windows: se baja el límite.
+    monkeypatch.setattr(document_names, "MAX_NAME_LENGTH", 3)
+    name = "largo.md"
+    docs.mkdir(exist_ok=True)
+    (docs / name).write_text("# A\n\nuno", encoding="utf-8")
+
+    assert wait_for(client, name, "listo")["modificable"] is False
+    assert client.delete(f"/api/documentos/{name}").status_code == 400
+    (docs / name).unlink()
+    found = listing(client)[name]
+    assert found["modificable"] is False and "scripts.ingest" in found["motivo"]
+
+
+
+def test_without_documents_the_api_does_not_advise_the_ingest_script(client):
+    response = client.post("/api/fragmentos", json={"pregunta": "berenjena"})
+
+    assert response.status_code == 503
+    assert "/api/documentos" in response.json()["error"]
+    assert "scripts.ingest" not in response.json()["error"]

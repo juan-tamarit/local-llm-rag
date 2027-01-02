@@ -15,8 +15,8 @@ from contextlib import suppress
 from pathlib import Path
 from threading import Thread
 
-from src.api.document_names import (EXTENSIONS, MANUALS_FOLDER, DocumentError, is_managed,
-                                    locate)
+from src.api.document_names import (EXTENSIONS, MANUALS_FOLDER, DocumentError, check_name,
+                                    is_managed, locate)
 from src.index_access import IndexUnavailableError
 from src.ingestion.base import document_id_from_source
 from src.ingestion.factory import build_default_pipeline
@@ -35,6 +35,8 @@ NOT_OPENED = "No se puede abrir el archivo. Comprueba que ningún programa lo ti
 NOT_PROCESSED = "No se ha podido procesar. El detalle está en la consola del servidor."
 GONE = ("El archivo ya no está en la biblioteca, pero sus fragmentos siguen en las búsquedas. "
         "Quítalo para borrarlos.")
+GONE_UNREMOVABLE = ("El archivo ya no está en la biblioteca, pero sus fragmentos siguen en las "
+                    "búsquedas. Para borrarlos, cierra el servidor y ejecuta scripts.ingest.")
 
 
 class _Abandoned(BaseException):
@@ -111,7 +113,9 @@ class Library:
         found = [self._describe(name, path, stats.get(path), indexed.get(name))
                  for name, path in files.items()]
         hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable)
-        found += [self._entry(name, "error", None, document, GONE) for name, document in indexed.items()
+        found += [self._entry(name, "error", None, document,
+                              GONE if _is_accepted(name) else GONE_UNREMOVABLE)
+                  for name, document in indexed.items()
                   if name not in files and not name.startswith(hidden)]
         return sorted(found, key=lambda entry: entry["archivo"])
 
@@ -140,7 +144,9 @@ class Library:
                reason: str | None = None) -> dict:
         return {"archivo": name, "estado": state, "bytes": size,
                 "fragmentos": document["chunks"] if document else 0,
-                "motivo": reason, "modificable": not is_managed(self.root, name)}
+                "motivo": reason,
+                # Un manual cuyo archivo ya no está sí se puede quitar del índice.
+                "modificable": _is_accepted(name) and (size is None or not is_managed(self.root, name))}
 
     def _hash(self, name: str, path: Path, stat: os.stat_result) -> str:
         seen = (stat.st_mtime_ns, stat.st_size)
@@ -316,6 +322,15 @@ class Library:
     def _forget(self, name: str, job: object) -> None:
         if not self._stale(name, job):
             del self._pending[name]
+
+
+def _is_accepted(name: str) -> bool:
+    """Si la API admite ese nombre; lo copiado a mano puede no cumplirlo."""
+    try:
+        check_name(name)
+    except DocumentError:
+        return False
+    return True
 
 
 def _stats(paths) -> dict[Path, os.stat_result]:

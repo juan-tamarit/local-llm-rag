@@ -22,6 +22,9 @@ from src.project import ProjectRetriever
 Emit = Callable[[str, dict], None]
 # Segundos que se espera a Ollama para decir el estado.
 STATE_TIMEOUT = 1
+NO_MANUALS = ("No hay índice de manuales o está vacío. Sube documentos con "
+              "PUT /api/documentos/<ruta>; con GET /api/documentos se ve cuáles están listos "
+              "para preguntar.")
 
 
 class Assistant:
@@ -160,9 +163,11 @@ class Assistant:
         """Dónde buscar y lo que hay que avisar."""
         try:
             self.on_index(self._open_manuals)
-        except NoManualsError as exc:
+        except NoManualsError:
+            # El consejo de la terminal (`scripts.ingest`) no vale: el índice es del servidor.
+            exc = NoManualsError(NO_MANUALS)
             if not project:
-                raise
+                raise exc from None
             return project, [without_manuals_notice(exc)]
         on_index_thread = SimpleNamespace(search_hybrid=lambda *args, **options: self.on_index(
             partial(self._search, *args, **options)))
