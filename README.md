@@ -398,8 +398,8 @@ guardan por tandas: mientras se guarda un documento (unos 5 ms por fragmento) no
 él, tampoco en su versión anterior, y al quitar uno grande deja de buscarse enseguida y se
 borra en segundo plano. Un archivo vacío se rechaza con 400. Si una versión nueva no se puede
 leer, se conserva la anterior en las búsquedas (una sin texto sí la quita). Si el modelo de
-embeddings no carga (por ejemplo, sin conexión la primera vez), quedan en `pendiente` y se
-reintentan al pedir la lista. Lo que quede a medias al cerrar el servidor se
+embeddings no carga (por ejemplo, sin conexión la primera vez), quedan en `pendiente`, con el
+motivo, y se reintentan al pedir la lista. Lo que quede a medias al cerrar el servidor se
 retoma al arrancarlo, y también se procesa lo que copies a mano en la carpeta. Si borras a
 mano un archivo, aparece en `error` hasta que lo quites con `DELETE`.
 

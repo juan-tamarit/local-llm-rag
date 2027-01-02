@@ -686,8 +686,11 @@ def test_a_model_that_does_not_load_leaves_the_document_pending(client, monkeypa
     put(client, "a.md")
     assert tried.wait(5)
 
-    for _ in range(3):
-        assert listing(client)["a.md"]["estado"] in ("pendiente", "procesando")
+    deadline = time.monotonic() + 10
+    while not (found := listing(client)["a.md"])["motivo"]:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    assert found["estado"] in ("pendiente", "procesando") and "modelo" in found["motivo"]
     working.set()
 
     wait_for(client, "a.md", "listo")

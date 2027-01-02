@@ -35,6 +35,8 @@ NO_TEXT = "No tiene texto que indexar."
 UNREADABLE = "No se ha podido leer: está dañado, protegido o no es del formato que dice su extensión."
 NOT_OPENED = "No se puede abrir el archivo. Comprueba que ningún programa lo tiene bloqueado."
 NOT_PROCESSED = "No se ha podido procesar. El detalle está en la consola del servidor."
+NO_MODEL = ("No se puede cargar el modelo de embeddings (la primera vez hace falta conexión). Se "
+            "reintenta al pedir la lista; el detalle está en la consola del servidor.")
 GONE = ("El archivo ya no está en la biblioteca, pero sus fragmentos siguen en las búsquedas. "
         "Quítalo para borrarlos.")
 GONE_UNREMOVABLE = ("El archivo ya no está en la biblioteca, pero sus fragmentos siguen en las "
@@ -52,6 +54,7 @@ class Library:
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="documents")
         self._pending: dict[str, object] = {}  # documento -> encargo vigente
         self._processing: object | None = None
+        self._model_error: str | None = None
         self._errors: dict[str, tuple[str, str]] = {}  # documento -> (huella, motivo)
         self._hashes: dict[str, tuple[tuple[int, int], str]] = {}
         self._version = index_version(EMBEDDING_MODEL)
@@ -131,7 +134,8 @@ class Library:
         size = stat.st_size if stat else None
         if name in self._pending:
             running = self._pending[name] is self._processing
-            return self._entry(name, "procesando" if running else "pendiente", size, document)
+            return self._entry(name, "procesando" if running else "pendiente", size, document,
+                               self._model_error)
         try:
             if not stat:
                 raise FileNotFoundError(path)
@@ -144,7 +148,7 @@ class Library:
         if failed_digest == digest:
             return self._entry(name, "error", size, document, reason)
         self._queue(name)
-        return self._entry(name, "pendiente", size, document)
+        return self._entry(name, "pendiente", size, document, self._model_error)
 
     def _entry(self, name: str, state: str, size: int | None, document: dict | None,
                reason: str | None = None) -> dict:
@@ -262,7 +266,7 @@ class Library:
                 return
             if chunks:
                 try:
-                    on_index(self.assistant.load_manuals)
+                    on_index(self._load_model)
                 except Exception as exc:  # el modelo no carga: tampoco es culpa del documento
                     logger.warning("%s sigue pendiente: %r", name, exc)
                     on_index(self._forget, name, job)
@@ -311,6 +315,14 @@ class Library:
             # La excepción guardada y `result` se apuntan entre sí y retienen los marcos de la
             # lectura, con el archivo abierto: Windows no dejaría borrar la copia temporal.
             del result
+
+    def _load_model(self) -> None:
+        try:
+            self.assistant.load_manuals()
+        except Exception:
+            self._model_error = NO_MODEL
+            raise
+        self._model_error = None
 
     def _step(self, name: str, job: object, task, *args) -> bool:
         """Un paso corto en el hilo del índice, si el encargo sigue vigente."""
