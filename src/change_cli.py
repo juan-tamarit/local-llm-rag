@@ -40,6 +40,7 @@ def main(argv: list[str] | None = None) -> None:
     if not instruction:
         sys.exit("Error: la indicación está vacía.")
     try:
+        change.refuse_network(args.proyecto, args.archivo)  # antes de que resolve() los consulte
         _run(args.proyecto.resolve(), args.archivo, instruction)
     except (RuntimeError, ValueError, OSError) as exc:
         message = "\n".join(map(_visible, str(exc).split("\n")))

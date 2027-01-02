@@ -289,8 +289,8 @@ solo sitio: el modelo se equivoca, así que lee las diferencias.
 - No se escribe fuera del proyecto, en secretos (los mismos que no se leen), a
   través de enlaces, en archivos de solo lectura o con varios nombres (enlaces
   duros), ni en rutas de red (tampoco unidades de red). Tampoco se escribe si
-  alguna carpeta de la ruta completa es de secretos (`.ssh`, `secrets`…), aunque
-  ejecutes la orden desde dentro.
+  alguna carpeta de la ruta completa es de secretos (`.ssh`, `secrets`… y, para lo
+  que no es código, `credentials`), aunque ejecutes la orden desde dentro.
 - Un archivo que git ignora se puede cambiar, pero se avisa: git no podrá
   devolverte lo que había.
 - El aviso solo sale con lo ignorado: tampoco podrás recuperar con git un archivo

@@ -351,7 +351,7 @@ def _read_text(root: Path, path: Path) -> str:
         if not resolved.is_file():
             raise UnreadableFile(f"{path} no es un archivo.")
         # El nombre pedido y aquel al que lleve un enlace.
-        if _is_secret(Path(path.name)) or _is_secret(resolved.relative_to(root)):
+        if is_secret(Path(path.name)) or is_secret(resolved.relative_to(root)):
             raise UnreadableFile(f"{path} puede contener secretos y no se lee nunca.")
         with resolved.open("rb") as stream:
             data = stream.read(MAX_FILE_BYTES + 1)
@@ -367,7 +367,7 @@ def _read_text(root: Path, path: Path) -> str:
     return text
 
 
-def _is_secret(relative: Path) -> bool:
+def is_secret(relative: Path) -> bool:
     *folders, name = [part.lower() for part in relative.parts]
     if not SECRET_DIRS.isdisjoint(folders) or name in SECRET_DIRS:
         return True

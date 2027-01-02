@@ -295,6 +295,18 @@ def test_never_writes_in_a_secret_folder_even_from_inside_it(project, run, tmp_p
     assert (inside / name).read_bytes() == CODE
 
 
+def test_a_file_that_is_not_code_is_secret_inside_credentials(run, tmp_path):
+    inside = tmp_path / "Credentials" / "dentro"
+    inside.mkdir(parents=True)
+    (inside / "prod.yaml").write_bytes(CODE)
+    llm = FakeLLM(GUARD)
+
+    code, _, errors = run(file="prod.yaml", llm=llm, root=inside)
+
+    assert code and "carpeta de secretos" in errors and llm.messages is None
+    assert (inside / "prod.yaml").read_bytes() == CODE
+
+
 def test_secret_words_in_folders_outside_the_project_do_not_block(run, tmp_path):
     inside = tmp_path / "password-manager" / "credentials" / ".docker"
     inside.mkdir(parents=True)
@@ -361,10 +373,25 @@ def test_refuses_hard_links_and_read_only_files(project, run, tmp_path):
     assert (project / "media.py").read_bytes() == CODE
 
 
-def test_refuses_unc_paths():
-    with pytest.raises(RuntimeError, match="de red"):
-        change.check_target(change.Path(r"\\servidor\recurso"),
-                            change.Path(r"\\servidor\recurso\a.py"))
+@pytest.mark.parametrize("network", [r"\\servidor\recurso", "//servidor/recurso",
+                                     r"\/servidor/recurso", r"/\servidor\recurso"])
+@pytest.mark.parametrize("which", ["root", "file"])
+def test_refuses_network_paths_without_touching_them(tmp_path, monkeypatch, network, which):
+    root = change.Path(network) if which == "root" else tmp_path
+    file = change.Path("a.py") if which == "root" else change.Path(network, "a.py")
+
+    def touched(*args, **kwargs):
+        raise AssertionError("se ha tocado el disco antes de negarse")
+
+    with monkeypatch.context() as patch:
+        for owner, name in ((os, "stat"), (os, "lstat"), (os.path, "realpath"),
+                            (change.Path, "exists"), (change.Path, "is_dir"),
+                            (change.Path, "resolve")):
+            patch.setattr(owner, name, touched)
+        with pytest.raises(change.CannotApply, match="de red"):
+            change.check_target(root, file)
+        with pytest.raises(SystemExit, match="de red"):
+            change_cli.main([str(file), "cambia", "--proyecto", str(root)])
 
 
 @pytest.mark.parametrize("failing", ["os.fsync", "os.replace"])

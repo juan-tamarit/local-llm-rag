@@ -9,7 +9,7 @@ import tokenize
 import warnings
 from pathlib import Path
 
-from src.project import SECRET_DIRS, resolve_file
+from src.project import is_secret, resolve_file
 
 # Un fragmento actual y uno nuevo: se comprueba con exactitud y no obliga a repetir el archivo.
 EDIT_FORMAT = """<<<<<<< SEARCH
@@ -122,18 +122,27 @@ def syntax_error(data: bytes) -> str | None:
     return None
 
 
+def refuse_network(*paths: Path) -> None:
+    """Solo mira el texto: consultar una ruta de red en el disco ya contacta con ese equipo."""
+    for path in paths:
+        for text in (str(path), os.path.abspath(path)):  # abspath: la carpeta actual puede ser de red
+            if text.replace("\\", "/").startswith("//"):
+                raise CannotApply(f"{path} es una ruta de red o de dispositivo y ahí no se escribe.")
+
+
 def check_target(root: Path, file: Path) -> Path:
     """La ruta del archivo, si se puede escribir en él sin salir del proyecto ni tocar secretos.
     `root` va resuelta; `file` se entiende como en `preguntar --archivo`."""
+    refuse_network(root, file)
     inside = root / file
     requested = Path(os.path.abspath(inside if inside.exists() else file))
-    for text in (str(root), str(requested)):
-        if text.startswith(("\\\\", "//")):
-            raise CannotApply(f"{text} es una ruta de red o de dispositivo y ahí no se escribe.")
     if os.name == "nt" and ":" in str(requested)[len(requested.drive):]:
         raise CannotApply(f"{requested} nombra un flujo alternativo de un archivo.")
     path = resolve_file(root, file)  # fuera del proyecto, secretos, binarios y tamaño
-    _refuse_secret_folders(path)
+    # resolve_file solo mira de la carpeta del proyecto hacia dentro, y esa carpeta puede ser ya
+    # una de secretos.
+    if is_secret(path):
+        raise CannotApply(f"{path} está en una carpeta de secretos y ahí no se escribe.")
     _refuse_links(root, requested)
     info = path.stat()
     if info.st_nlink > 1:
@@ -141,15 +150,6 @@ def check_target(root: Path, file: Path) -> Path:
     if not info.st_mode & stat.S_IWUSR or not os.access(path, os.W_OK):
         raise CannotApply(f"{path} es de solo lectura.")
     return path
-
-
-def _refuse_secret_folders(path: Path) -> None:
-    """resolve_file solo mira de la carpeta del proyecto hacia dentro, y esa carpeta puede ser
-    ya una de secretos."""
-    folders = [part.lower() for part in path.parent.parts]
-    docker = folders[-1:] == [".docker"] and path.name.lower() == "config.json"
-    if docker or not SECRET_DIRS.isdisjoint(folders):
-        raise CannotApply(f"{path} está en una carpeta de secretos y ahí no se escribe.")
 
 
 def _refuse_links(root: Path, path: Path) -> None:
