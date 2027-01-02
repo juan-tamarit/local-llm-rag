@@ -114,10 +114,10 @@ class _InterruptibleLLM:
         self.llm = llm
 
     def generate_stream(self, messages: list[dict], **options) -> Iterator[str]:
-        return _read_in_background(self.llm.generate_stream(messages, **options))
+        return read_in_background(self.llm.generate_stream(messages, **options))
 
 
-def _read_in_background(pieces: Iterator[str]) -> Iterator[str]:
+def read_in_background(pieces: Iterator[str]) -> Iterator[str]:
     # En Windows, Ctrl+C no se atiende mientras el hilo principal espera datos de la red.
     received: Queue = Queue()
 

@@ -30,6 +30,7 @@ dependencies = [
 [project.scripts]
 preguntar = "src.cli:main"
 dependencias = "src.dependencies_cli:main"
+cambiar = "src.change_cli:main"
 servir = "src.api.app:main"
 
 [build-system]
