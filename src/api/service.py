@@ -9,7 +9,7 @@ from threading import Condition
 from types import SimpleNamespace
 from typing import Callable
 
-from src.asking import (NO_SOURCES_NOTICE, file_left_out_notice, manuals_retriever,
+from src.asking import (NO_SOURCES_NOTICE, TRUNCATED_NOTICE, file_left_out_notice, manuals_retriever,
                         without_manuals_notice)
 from src.embeddings.vector_store import VectorStore
 from src.generation.base import Abandoned, Cancellation, Exchange, GenerationConfig, Mode
@@ -20,8 +20,6 @@ from src.project import ProjectRetriever
 
 # (nombre del evento, datos)
 Emit = Callable[[str, dict], None]
-TRUNCATED_NOTICE = ("la respuesta está incompleta: ha llegado al límite de longitud. Sube "
-                    "`respuesta` en la configuración.")
 # Segundos que se espera a Ollama para decir el estado.
 STATE_TIMEOUT = 1
 
