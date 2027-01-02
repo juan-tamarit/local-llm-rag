@@ -657,3 +657,16 @@ def test_a_file_open_elsewhere_is_not_removed_and_stays_searchable(client, docs)
     assert response.status_code == 409 and "abierto en otro programa" in response.json()["error"]
     client.app.state.library._worker.submit(lambda: None).result(10)  # sin pedir la lista
     assert found_texts(client) == ["# Titulo\n\nLa berenjena es morada."]
+
+
+
+@windows_only
+def test_a_file_open_elsewhere_is_not_replaced(client, docs):
+    put(client, "a.md", b"viejo")
+    wait_for(client, "a.md", "listo")
+
+    with open(docs / "a.md", "rb"):
+        response = put(client, "a.md", b"nuevo", sustituir="true")
+
+    assert response.status_code == 409 and "abierto en otro programa" in response.json()["error"]
+    assert (docs / "a.md").read_bytes() == b"viejo"
