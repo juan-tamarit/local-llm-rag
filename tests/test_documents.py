@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pymupdf
 import pytest
 from fastapi.testclient import TestClient
+from qdrant_client.http import models
 
 from src.api import app as api
 from src.api import document_names, library, service
@@ -897,6 +898,11 @@ def close_while_held(client, held):
     assert not closing.is_alive()
 
 
+def first_step(assistant, task, args):
+    """Antes de que el reprocesado toque el documento largo."""
+    return getattr(task, "__name__", "") == "_step" and args[0] == "largo.md"
+
+
 def test_a_server_closed_between_two_batches_does_not_take_them_as_good(
         index, docs, monkeypatch, small_batches):
     """Deja en el índice lo mismo que matar el servidor."""
@@ -909,7 +915,7 @@ def test_a_server_closed_between_two_batches_does_not_take_them_as_good(
         close_while_held(client, held)
     assert indexed(client, index) == {"otro.md": 1, "largo.md": 2}
 
-    held = hold_processing(monkeypatch, nth_step("add_chunks"))
+    held = hold_processing(monkeypatch, first_step)
     with serve(index, docs) as client:
         assert held.reached.wait(5)
         only_the_other_is_found(client)
@@ -991,20 +997,43 @@ def test_what_is_inside_a_linked_folder_is_not_offered_for_changes(client, docs,
 
 
 def test_a_removal_that_the_index_rejects_leaves_the_document_searchable(client, monkeypatch):
-    put(client, "a.md")
+    put(client, "a.md", long_document(3))
     wait_for(client, "a.md", "listo")
     delete_points, refused = VectorStore.delete_points, Event()
 
-    def once(store, ids):
+    def halfway(store, ids):
         if not refused.is_set():
             refused.set()
+            delete_points(store, ids[:1])
             raise OSError("disco lleno")
         delete_points(store, ids)
 
-    monkeypatch.setattr(VectorStore, "delete_points", once)
+    monkeypatch.setattr(VectorStore, "delete_points", halfway)
 
     response = client.delete("/api/documentos/a.md")
 
     assert response.status_code == 503 and "disco lleno" in response.json()["error"]
     client.app.state.library._worker.submit(lambda: None).result(10)  # sin pedir la lista
-    assert found_texts(client) == ["# Titulo\n\nLa berenjena es morada."]
+    assert len(found_texts(client)) == 3
+
+
+@pytest.fixture
+def crowded(index):
+    """Un índice donde los fragmentos ocultos son los más parecidos a la pregunta."""
+    store = VectorStore(persist_dir=str(index))
+    far = [0.0, 1.0] + VECTOR[2:]
+    store.client.upsert(store.collection_name, points=[
+        models.PointStruct(id=number, vector=far if number == 0 else VECTOR,
+                           payload={"document_id": "entero" if number == 0 else "a_medias"})
+        for number in range(30)])
+    store.hidden = {"a_medias": 29}
+    yield store
+    store.close()
+
+
+def test_a_search_asks_for_more_when_hidden_fragments_come_first(crowded):
+    assert [hit["id"] for hit in crowded.search(VECTOR, limit=5)] == [0]
+
+
+def test_hidden_fragments_are_not_counted(crowded):
+    assert crowded.count() == 1
