@@ -508,6 +508,21 @@ def test_dependencies_are_given_as_data_without_model_or_index(client, monkeypat
     }
 
 
+def test_typescript_projects_are_followed_too(client, tmp_path):
+    root = tmp_path / "web"
+    root.mkdir()
+    (root / "app.tsx").write_text('import { sumar } from "./suma";\nsumar(1);\n', encoding="utf-8")
+    (root / "suma.ts").write_text("export function sumar(a: number) { return a; }\n", encoding="utf-8")
+
+    found = client.post("/api/dependencias", json={
+        "proyecto": str(root), "archivo": "suma.ts"}).json()
+    fragments = client.post("/api/fragmentos", json={
+        "pregunta": "sumar", "proyecto": str(root), "archivo": "app.tsx"}).json()["fragmentos"]
+
+    assert found["dependen_de_el"] == [{"archivo": "app.tsx", "distancia": 1}]
+    assert {"app.tsx", "suma.ts"} <= {f["archivo"] for f in fragments}
+
+
 def test_depth_limits_how_far_dependencies_are_followed(client, linked):
     found = client.post("/api/dependencias", json={
         "proyecto": str(linked), "archivo": "pkg/c.py", "profundidad": 1}).json()
