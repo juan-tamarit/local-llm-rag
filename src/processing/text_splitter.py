@@ -2,7 +2,7 @@
 
 import re
 import uuid
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from typing import List, Optional, Tuple
 
 from src.ingestion.base import ExtractedDocument
@@ -59,8 +59,8 @@ class RecursiveTextSplitter(BaseChunker):
         )
         metadata = ChunkMetadata(
             format=document.metadata.format,
-            start_line=text.count("\n", 0, s) + 1,
-            end_line=text.count("\n", 0, e) + 1,
+            start_line=bisect_right(positions, s),
+            end_line=bisect_right(positions, e),
             section=title,
             parent=parent,
             extra_info=document.metadata.extra_info.copy(),
