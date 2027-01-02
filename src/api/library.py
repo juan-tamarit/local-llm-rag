@@ -1,8 +1,9 @@
 """La biblioteca de documentos: listarla, cambiarla y procesar lo nuevo en segundo plano.
 
 El estado no se guarda: sale de comparar los archivos con el índice, así que sigue siendo
-cierto tras reiniciar. Los archivos, el índice y el estado se tocan solo en el hilo del índice,
-así que no hacen falta cerrojos.
+cierto tras reiniciar. Los documentos, el índice y el estado se cambian solo en el hilo del
+índice, así que no hacen falta cerrojos; el de procesado lee y trocea una copia y le pide cada
+paso.
 """
 import ctypes
 import hashlib
@@ -89,7 +90,10 @@ class Library:
     def remove(self, name: str) -> None:
         self.assistant.on_index(self._remove, name)
 
-    # Desde aquí, todo corre en el hilo del índice salvo `_process`.
+    # Desde aquí, en el hilo de procesado corren `_process`, `_unless_stale`, `_clear`, `_discard`,
+    # `_publish` y `_give_up`; todo lo demás, en el del índice (`_stale`, que solo lee, en los
+    # dos). Las de procesado no se pueden llamar desde el del índice: al pedirle un paso, o al
+    # esperar la lectura, se quedaría esperándose a sí mismo.
 
     def _stop(self) -> None:
         self._closing = True  # el documento en marcha se deja entre dos lotes
