@@ -49,19 +49,23 @@ def locate(root: Path, name: str) -> Path:
     Lo que ya existe en esa ruta tiene que llamarse igual, también en mayúsculas, y no ser
     un enlace: así no se escribe ni se borra fuera de la biblioteca ni con otro nombre.
     """
-    real_root = os.path.realpath(root)
-    path, real = root, real_root
+    path = root
     for part in check_name(name):
         same = [entry for entry in _entries(path) if entry.lower() == part.lower()]
         if same and part not in same:
             raise DocumentError(409, f"Ya existe «{same[0]}»: usa ese nombre.")
-        path, real = path / part, os.path.join(real, part)
-        # Un enlace, una unión o un nombre corto de Windows (MANUAL~1) llevan a otra ruta.
-        if os.path.lexists(path) and os.path.normcase(os.path.realpath(path)) != os.path.normcase(real):
+        path = path / part
+        if os.path.lexists(path) and is_link(root, path):
             raise DocumentError(403, f"«{part}» es un enlace o un nombre abreviado: no se toca.")
         if any((path / mark).exists() for mark in ENVIRONMENT_MARKS):
             raise DocumentError(400, "Esa carpeta no se indexa: usa otra.")
     return path
+
+
+def is_link(root: Path, path: Path) -> bool:
+    """Si se llega a `path` por un enlace, una unión o un nombre corto de Windows (MANUAL~1)."""
+    expected = os.path.normpath(os.path.join(os.path.realpath(root), path.relative_to(root)))
+    return os.path.normcase(os.path.realpath(path)) != os.path.normcase(expected)
 
 
 def is_managed(root: Path, name: str) -> bool:

@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import Thread
 
 from src.api.document_names import (EXTENSIONS, MANUALS_FOLDER, DocumentError, check_name,
-                                    is_managed, locate)
+                                    is_link, is_managed, locate)
 from src.index_access import IndexUnavailableError
 from src.ingestion.base import document_id_from_source
 from src.ingestion.factory import build_default_pipeline
@@ -115,8 +115,14 @@ class Library:
         files, unreadable = self._files()
         stats = _stats(files.values())
         indexed = {d["source"]: d for d in self.assistant.indexed_documents().values()}
-        found = [self._describe(name, path, stats.get(path), indexed.get(name))
-                 for name, path in files.items()]
+        linked = {folder for folder in {path.parent for path in files.values()}
+                  if is_link(self.root, folder)}
+        found = []
+        for name, path in files.items():
+            entry = self._describe(name, path, stats.get(path), indexed.get(name))
+            if path.parent in linked:  # lo de una carpeta enlazada no se toca
+                entry["modificable"] = False
+            found.append(entry)
         hidden = tuple("" if folder == "." else f"{folder}/" for folder, _ in unreadable)
         for name, document in indexed.items():
             if name in files or name.startswith(hidden):

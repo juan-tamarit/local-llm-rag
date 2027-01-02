@@ -958,3 +958,16 @@ def test_a_later_batch_that_fails_leaves_no_half_document(index, docs, monkeypat
 
     assert indexed(client, index) == {}
 
+
+
+@windows_only
+def test_what_is_inside_a_linked_folder_is_not_offered_for_changes(client, docs, tmp_path):
+    outside = tmp_path / "fuera"
+    outside.mkdir()
+    (outside / "dentro.md").write_text("# A\n\nuno", encoding="utf-8")
+    put(client, "suelto.md")
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(docs / "enlace"), str(outside)],
+                   check=True, capture_output=True)
+
+    assert wait_for(client, "enlace/dentro.md", "listo")["modificable"] is False
+    assert listing(client)["suelto.md"]["modificable"] is True
