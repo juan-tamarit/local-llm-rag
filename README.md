@@ -139,6 +139,9 @@ ejecución, la siguiente termina el trabajo. Se omiten los formatos sin lector y
 carpetas ocultas, de entornos, dependencias y cachés; los archivos que no se puedan
 leer se listan al final.
 
+Tras actualizar el programa, si ha cambiado cómo se leen o trocean los documentos, se
+vuelven a procesar todos una vez: con esta orden o, con la API, al arrancar `servir`.
+
 Si la carpeta no existe, está vacía o es otra (ningún documento del índice está en
 ella), el índice no se toca. Para borrar a propósito lo que tenía, añade `--prune`.
 
@@ -301,11 +304,12 @@ solo sitio: el modelo se equivoca, así que lee las diferencias.
 ## Preguntar desde otros programas (API local)
 
 ``` bash
-uv run servir                 # http://127.0.0.1:8000; --puerto y --index-dir lo cambian
+uv run servir                 # http://127.0.0.1:8000; --puerto, --index-dir y --documentos lo cambian
 ```
 
 Solo escucha en este ordenador y rechaza las peticiones de páginas web ajenas. Mientras
-está abierto usa él el índice: ciérralo (Ctrl+C) antes de usar `preguntar` o
+está abierto usa él el índice (desde la primera pregunta o gestión de documentos, o desde
+el arranque si hay documentos por procesar): ciérralo (Ctrl+C) antes de usar `preguntar` o
 `scripts.ingest` con los mismos manuales.
 
 | Petición | Qué hace |
@@ -314,6 +318,7 @@ está abierto usa él el índice: ciérralo (Ctrl+C) antes de usar `preguntar` o
 | `POST /api/fragmentos` | Lo que encuentra la búsqueda, sin usar el modelo: `{"fragmentos": [{"archivo", "linea_inicial", "linea_final", "origen", "texto"}], "avisos": []}` |
 | `POST /api/preguntar` | La respuesta según se escribe, como Server-Sent Events |
 | `POST /api/dependencias` | De qué depende un archivo del proyecto y quién depende de él, sin usar el modelo ni el índice |
+| `GET`, `PUT` y `DELETE` en `/api/documentos` | Ver, subir y quitar documentos de la biblioteca |
 
 Todos los `POST` van como `application/json`. `preguntar` y `fragmentos` reciben:
 
@@ -359,10 +364,44 @@ mismo que enseña la orden `dependencias`:
 
 `origen` es `manual` o `proyecto`. Lo que está mal en la petición (pregunta vacía, carpeta
 o archivo que no valen) se responde antes de empezar, con el código 400 y `{"error"}`; las
-demás negativas (403, 404, 413, 415…) llevan la misma forma. El cuerpo puede ocupar hasta 2 MB.
+demás negativas (403, 404, 409, 413, 415…) llevan la misma forma. El cuerpo puede ocupar hasta 2 MB
+(los documentos, hasta 50 MB).
 Las preguntas se contestan de una en una y por orden de llegada; si cortas la conexión, el
 modelo deja de generar. Si cierras el servidor con una respuesta a medias, espera 3 segundos
 y la acaba con un `error`.
+
+### Documentos
+
+| Petición | Qué hace |
+|---|---|
+| `GET /api/documentos` | `{"documentos": [{"archivo", "estado", "bytes", "fragmentos", "motivo", "modificable"}]}` |
+| `PUT /api/documentos/<ruta>` | Sube un documento: el cuerpo es el archivo tal cual. Responde 202 `{"archivo", "estado": "pendiente"}` |
+| `PUT /api/documentos/<ruta>?sustituir=true` | Lo mismo, sustituyendo el que haya; sin ello, 409 |
+| `DELETE /api/documentos/<ruta>` | Borra el archivo de la biblioteca y sus fragmentos. Responde `{"archivo"}` |
+
+``` bash
+curl -T apuntes.md http://127.0.0.1:8000/api/documentos/apuntes/apuntes.md
+```
+
+`<ruta>` es relativa a `data/documents/`, con `/` para las subcarpetas (y los espacios y
+acentos codificados como en cualquier URL). Se admiten los formatos con lector (`.py`,
+`.md`, `.markdown`, `.html`, `.htm`, `.docx`, `.pptx`, `.pdf`). No se admiten nombres que
+Windows no permita, carpetas que la ingesta se salta, enlaces, ni escribir un nombre que ya
+existe con otras mayúsculas. Lo de `manuales/` (y cualquier carpeta de manuales
+descargados) se lista con `"modificable": false` y no se sube ni se quita suelto: rompería
+su actualización. Si falta el archivo de uno ya indexado, sí se puede quitar.
+
+`estado` es `pendiente`, `procesando`, `listo` o `error` (con `motivo`); `fragmentos` es lo
+que hay ahora en las búsquedas y `bytes`, lo que ocupa el archivo. Se procesa de un
+documento en uno, en segundo plano, y mientras tanto se puede preguntar. Los fragmentos se
+guardan por tandas: mientras se guarda un documento (unos 5 ms por fragmento) no se busca en
+él, tampoco en su versión anterior, y al quitar uno grande deja de buscarse enseguida y se
+borra en segundo plano. Un archivo vacío se rechaza con 400. Si una versión nueva no se puede
+leer, se conserva la anterior en las búsquedas (una sin texto sí la quita). Si el modelo de
+embeddings no carga (por ejemplo, sin conexión la primera vez), quedan en `pendiente`, con el
+motivo, y se reintentan al pedir la lista. Lo que quede a medias al cerrar el servidor se
+retoma al arrancarlo, y también se procesa lo que copies a mano en la carpeta. Si borras a
+mano un archivo, aparece en `error` hasta que lo quites con `DELETE`.
 
 ## Medir un modelo
 

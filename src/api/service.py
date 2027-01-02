@@ -3,6 +3,7 @@ import shutil
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from threading import Condition
 from types import SimpleNamespace
@@ -10,16 +11,21 @@ from typing import Callable
 
 from src.asking import (NO_SOURCES_NOTICE, TRUNCATED_NOTICE, file_left_out_notice, manuals_retriever,
                         without_manuals_notice)
+from src.embeddings.vector_store import VectorStore
 from src.generation.base import Abandoned, Cancellation, Exchange, GenerationConfig, Mode
-from src.index_access import NoManualsError, open_index
+from src.index_access import NoManualsError, empty_index_error, open_index
 from src.model_choice import installed_models, is_same_model
 from src.model_paths import generator_engine, generator_model, model_settings
 from src.project import ProjectRetriever
+from src.sync import is_partial
 
 # (nombre del evento, datos)
 Emit = Callable[[str, dict], None]
 # Segundos que se espera a Ollama para decir el estado.
 STATE_TIMEOUT = 1
+NO_MANUALS = ("No hay índice de manuales o está vacío. Sube documentos con "
+              "PUT /api/documentos/<ruta>; con GET /api/documentos se ve cuáles están listos "
+              "para preguntar.")
 
 
 class Assistant:
@@ -29,6 +35,9 @@ class Assistant:
         self._index = ThreadPoolExecutor(max_workers=1, thread_name_prefix="index")
         self._store = None
         self._manuals = None
+        self._words_outdated = False  # la búsqueda por palabras no ve aún los últimos cambios
+        # Lo indexado, para no recorrer el índice en cada consulta; None hasta leerlo.
+        self._documents: dict | None = None
         # ponytail: se genera de una respuesta en una; dos modelos a la vez no caben en la gráfica.
         self._queue: deque = deque()  # por orden de llegada; responde la primera
         self._turn = Condition()
@@ -38,6 +47,80 @@ class Assistant:
     def close(self) -> None:
         self._index.submit(self._close_index).result()
         self._index.shutdown()
+
+    def submit(self, task, *args):
+        return self._index.submit(task, *args)
+
+    def on_index(self, task, *args):
+        """Ejecuta `task` en el hilo del índice, después de lo que haya pendiente, y lo espera."""
+        return self.submit(task, *args).result()
+
+    # Estas, hasta `fragments`, solo desde una tarea de ese hilo.
+
+    def indexed_documents(self) -> dict:
+        """Como `VectorStore.list_documents()`, sin modificarlo: es la relación que se guarda."""
+        if self._documents is None:
+            try:
+                self._documents = self._open_store().list_documents()
+            except NoManualsError:
+                return {}
+            self._hide_partial()
+        return self._documents
+
+    def embed(self, texts: list[str]) -> list:
+        return self.load_manuals().embedder.embed_passages(texts)
+
+    # El índice se escribe solo con estas tres, por tandas: mientras un documento no está
+    # entero no se busca, ni su versión anterior ni la nueva.
+
+    def start_change(self, document_id: str) -> list:
+        """Deja de buscar un documento y devuelve sus puntos, para borrarlos."""
+        document = self.indexed_documents().get(document_id)
+        if not document:
+            return []
+        document["document_chunks"] = -1  # a medias aunque aún no se haya borrado nada
+        self._hide_partial()
+        self._words_outdated = True
+        return list(document["ids"])
+
+    def delete_points(self, document_id: str, ids: list) -> None:
+        with self._writing(document_id) as documents:
+            self._store.delete_points(ids)
+            document = documents[document_id]
+            deleted = set(ids)
+            document["ids"] = [id_ for id_ in document["ids"] if id_ not in deleted]
+            document["chunks"] = len(document["ids"])
+            if not document["ids"]:
+                del documents[document_id]
+
+    def add_chunks(self, document_id: str, chunks: list, vectors: list, payload: dict) -> None:
+        """Una tanda de un documento; `payload` dice cuántos fragmentos tendrá entero."""
+        self._open_store(create=True)
+        with self._writing(document_id) as documents:
+            ids = self._store.add_chunks(chunks, vectors, payload)
+            ids = documents.get(document_id, {}).get("ids", []) + ids
+            documents[document_id] = {"source": chunks[0].source, "chunks": len(ids), "ids": ids,
+                                      **payload}
+        if len(ids) == payload["document_chunks"]:
+            self._words_outdated = True
+
+    @contextmanager
+    def _writing(self, document_id: str):
+        # Se olvida antes de escribir: si algo falla a medias, se vuelve a leer del índice.
+        documents = self.indexed_documents()
+        self._documents = None
+        self._store.hidden.setdefault(document_id, 0)
+        yield documents
+        self._documents = documents
+        self._hide_partial()
+
+    def _hide_partial(self) -> None:
+        self._store.hidden = {id_: document["chunks"]
+                              for id_, document in self._documents.items() if is_partial(document)}
+
+    def close_unused_index(self) -> None:
+        if not self._manuals:
+            self._close_index()
 
     def fragments(self, question: str, project: ProjectRetriever | None) -> dict:
         retriever, notices = self._retriever(project)
@@ -106,34 +189,57 @@ class Assistant:
     def _retriever(self, project: ProjectRetriever | None):
         """Dónde buscar y lo que hay que avisar."""
         try:
-            manuals = self._index.submit(self._open_manuals).result()
-        except NoManualsError as exc:
+            self.on_index(self._open_manuals)
+        except NoManualsError:
+            # El consejo de la terminal (`scripts.ingest`) no vale: el índice es del servidor.
+            exc = NoManualsError(NO_MANUALS)
             if not project:
-                raise
+                raise exc from None
             return project, [without_manuals_notice(exc)]
-        on_index_thread = SimpleNamespace(search_hybrid=lambda *args, **options: self._index.submit(
-            manuals.search_hybrid, *args, **options).result())
+        on_index_thread = SimpleNamespace(search_hybrid=lambda *args, **options: self.on_index(
+            partial(self._search, *args, **options)))
         if not project:
             return on_index_thread, []
         project.manuals = on_index_thread
         return project, []
 
-    def _open_manuals(self):
-        # Sin manuales no se guarda nada: se vuelve a mirar en la siguiente pregunta.
-        if not self._manuals:
-            store = open_index(self.index_dir)
+    def _open_store(self, create: bool = False):
+        if not self._store:
             try:
-                self._manuals = manuals_retriever(store)
-            except BaseException:
-                store.close()
-                raise
-            self._store = store
+                self._store = open_index(self.index_dir)
+            except NoManualsError:
+                if not create:
+                    raise
+                self._store = VectorStore(persist_dir=str(self.index_dir))
+        return self._store
+
+    def load_manuals(self):
+        """El buscador de los manuales, aunque el índice aún esté vacío o no exista."""
+        # Sin documentos no se guarda nada: se vuelve a mirar en la siguiente pregunta.
+        if not self._manuals:
+            store = self._open_store(create=True)
+            self.indexed_documents()  # antes de buscar: lo que quedó a medias no se busca
+            self._manuals = manuals_retriever(store)
+            self._words_outdated = False
         return self._manuals
+
+    def _open_manuals(self):
+        """Comprueba que hay dónde buscar."""
+        self.indexed_documents()
+        if not self._open_store().count():
+            raise empty_index_error(self.index_dir)
+        self.load_manuals()
+
+    def _search(self, *args, **options):
+        if self._words_outdated:  # aquí y no tras cada documento: rehacerla cuesta
+            self._manuals.refresh()
+            self._words_outdated = False
+        return self._manuals.search_hybrid(*args, **options)
 
     def _close_index(self) -> None:
         if self._store:
             self._store.close()
-            self._store = self._manuals = None
+            self._store = self._manuals = self._documents = None
 
     def _load_generator(self):
         """El generador de la configuración actual; solo se carga de nuevo si cambia."""

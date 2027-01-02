@@ -596,7 +596,7 @@ Se utilizará una API REST para las operaciones generales del sistema.
 
 Para la generación de respuestas se utilizará Server-Sent Events (SSE), permitiendo transmitir progresivamente el contenido generado por el modelo al cliente.
 
-**Implementado (#14):** `uv run servir` (FastAPI + uvicorn, `src/api/`) atiende en `127.0.0.1` las preguntas en streaming, los fragmentos, las dependencias de un archivo y el estado, sin páginas de documentación interactiva porque cargan archivos de internet. No concede permisos CORS: una web servida desde otro origen necesitará que se decida cómo llega a la API. Proyectos, conversaciones y documentos siguen pendientes.
+**Implementado (#14):** `uv run servir` (FastAPI + uvicorn, `src/api/`) atiende en `127.0.0.1` las preguntas en streaming, los fragmentos, las dependencias de un archivo y el estado, sin páginas de documentación interactiva porque cargan archivos de internet. No concede permisos CORS: una web servida desde otro origen necesitará que se decida cómo llega a la API. Proyectos y conversaciones siguen pendientes.
 
 ### 8.3. Desacoplamiento e integración con clientes externos
 
@@ -629,10 +629,12 @@ En la v1 el sistema trabajará con una única colección general: manuales de le
 La aplicación web incluirá una sección para añadir y quitar documentos de la colección, apoyada en endpoints de la API (subir o reemplazar, listar con su número de chunks y borrar). Condiciones de diseño:
 
 - Cada fuente se guarda en su propia subcarpeta bajo la raíz de ingesta, porque `document_id` se deriva de la ruta relativa.
-- La API es el único proceso que abre `VectorStore` (el modo local de Qdrant admite uno), y tras cada alta o baja se llama a `HybridRetriever.refresh()`.
+- La API es el único proceso que abre `VectorStore` (el modo local de Qdrant admite uno), y tras cada alta o baja se llama a `HybridRetriever.refresh()` antes de la siguiente búsqueda.
 - La ingesta se ejecuta en segundo plano con estado de progreso: embeber en CPU cuesta unos 40 ms por chunk.
 - Solo se ofrecen las extensiones con lector registrado, y el chunker por AST de la biblioteca cubre únicamente Python.
 - `VectorStore.list_documents()` y `sync_library` (`src/sync.py`) ya cubren el listado y la actualización: los documentos cuyo archivo ya no existe se borran siempre, y `--prune` solo hace falta para borrar lo que tiene el índice cuando la carpeta falta, está vacía o no comparte ningún documento con él (protege de indexar otra carpeta por error).
+
+**Implementado (#15):** `GET`, `PUT` y `DELETE` en `/api/documentos` (`src/api/library.py`); el formato está en el README. La subida es el archivo tal cual en el cuerpo de un `PUT`: no necesita dependencias y el navegador no deja que una página ajena lo envíe sin pedir permiso antes, que no se concede. La API no borra por su cuenta del índice los documentos cuyo archivo falta: los enseña y se quitan con `DELETE` (o con `scripts.ingest`, con el servidor cerrado).
 
 ## 9. Arquitectura general
 
@@ -872,7 +874,6 @@ Las siguientes cuestiones deberán resolverse mediante pruebas y evaluación:
 - Medir los defectos de chunking observados en el volcado (títulos como chunks de una línea, `section` casi vacío en los `.md`, chunks de clase solapados con los de sus métodos) y decidir con datos si se modifica el chunker.
 - Reconstruir el índice de desarrollo con los documentos actuales (el usado en la última prueba de humo contenía versiones antiguas) y confirmar la suite de pruebas completa tras la Fase 6.0.
 - Elegir los manuales de la colección general (lenguaje, formato, idioma y licencia) y medir la escala con miles de chunks.
-- Implementar la gestión de documentos de la colección general (§8.5): ingesta en segundo plano con estado de progreso, sobre `sync_library`.
 - Registrar la versión exacta de `transformers` y `accelerate` (ver `uv.lock`).
 - Reconsiderar LangChain / LangGraph cuando se aborden flujos con estado (user stories, programación orientada a modelos, comportamiento agéntico).
 

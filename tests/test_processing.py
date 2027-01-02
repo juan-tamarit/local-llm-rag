@@ -212,3 +212,28 @@ def test_code_splitter_indexes_file_with_only_imports_or_constants():
   for text in ("import os\nimport sys\n", "A = 1\nB = 2\n"):
     chunks = CodeSplitter().chunk(_code_doc(text))
     assert [(c.content, c.metadata.start_line, c.metadata.end_line) for c in chunks] == [(text, 1, 2)]
+
+def test_line_numbers_do_not_reread_the_document_for_every_chunk():
+    """Contar las líneas desde el principio en cada fragmento bloqueaba la cola con pocos MB."""
+
+    class Measured(str):
+        read = 0
+
+        def count(self, sub, start=0, end=None):
+            Measured.read += (len(self) if end is None else end) - start
+            return super().count(sub, start, end)
+
+        def __getitem__(self, key):
+            piece = super().__getitem__(key)
+            Measured.read += len(piece)
+            return piece
+
+    text = Measured("".join(f"# Parte {i}\n\nTexto de la parte {i}.\n\n" for i in range(500)))
+    document = ExtractedDocument(document_id="d", source="a.md", content_type="documentation",
+                                 raw_content=text, language="markdown",
+                                 metadata=DocumentMetadata(format=".md"))
+
+    chunks = RecursiveTextSplitter().chunk(document)
+
+    assert chunks[-1].metadata.start_line == 1 + 4 * 499
+    assert Measured.read < 10 * len(text)

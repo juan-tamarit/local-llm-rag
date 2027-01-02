@@ -11,12 +11,13 @@ import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 from src.embeddings.embedder import MAX_SEQ_LENGTH
 from src.embeddings.vector_store import VectorStore
 from src.ingestion.base import document_id_from_source
 from src.ingestion.factory import build_default_pipeline
+from src.ingestion.pipeline import IngestionPipeline
 from src.processing.code_splitter import CODE_EXTENSIONS, CodeSplitter
 from src.project import ENVIRONMENT_MARKS, IGNORED_DIRS
 from src.processing.text_splitter import RecursiveTextSplitter
@@ -55,7 +56,7 @@ def index_version(model_name: str) -> str:
     return digest.hexdigest()[:16]
 
 
-def _find_documents(root: Path, extensions) -> Tuple[Dict[str, Path], List[Tuple[str, str]]]:
+def find_documents(root: Path, extensions) -> Tuple[Dict[str, Path], List[Tuple[str, str]]]:
     """Documentos con lector (por ruta relativa) y carpetas que no se han podido recorrer."""
     files: Dict[str, Path] = {}
     unreadable: List[Tuple[str, str]] = []
@@ -76,6 +77,23 @@ def _find_documents(root: Path, extensions) -> Tuple[Dict[str, Path], List[Tuple
     return dict(sorted(files.items())), unreadable
 
 
+def is_partial(document: Optional[dict]) -> bool:
+    """Un corte deja menos fragmentos de los anotados; los índices antiguos no anotan nada."""
+    return document is not None and document["document_chunks"] not in (None, document["chunks"])
+
+
+def is_current(document: Optional[dict], stamp: dict) -> bool:
+    """Si lo indexado (una entrada de `list_documents`) es este archivo con este código."""
+    return (document is not None and not is_partial(document)
+            and all(document[key] == value for key, value in stamp.items()))
+
+
+def split_document(pipeline: IngestionPipeline, path: Path) -> list:
+    """Lee un documento y lo trocea como corresponde a su tipo."""
+    splitter = CodeSplitter() if path.suffix.lower() in CODE_EXTENSIONS else RecursiveTextSplitter()
+    return splitter.chunk(pipeline.ingest_file(path))
+
+
 def sync_library(
     docs_dir: Union[str, Path], store: VectorStore, embedder, prune: bool = False
 ) -> SyncReport:
@@ -89,11 +107,10 @@ def sync_library(
     """
     root = Path(docs_dir).resolve()
     pipeline = build_default_pipeline(base_dir=root)
-    files, unreadable_dirs = _find_documents(root, pipeline.readers) if root.is_dir() else ({}, [])
+    files, unreadable_dirs = find_documents(root, pipeline.readers) if root.is_dir() else ({}, [])
     if not files and not prune:
         raise WouldEmptyIndexError(f"No existe o no tiene documentos admitidos: {root}")
 
-    splitters = {True: CodeSplitter(), False: RecursiveTextSplitter()}
     version = index_version(embedder.model_name)
     indexed = store.list_documents()
     if indexed and not prune and indexed.keys().isdisjoint(map(document_id_from_source, files)):
@@ -113,18 +130,15 @@ def sync_library(
     for source, path in files.items():
         document_id = document_id_from_source(source)
         previous = indexed.get(document_id)
-        # Un corte deja menos fragmentos de los anotados; los índices antiguos no anotan nada.
-        partial = previous is not None and previous["document_chunks"] not in (None, previous["chunks"])
         try:
             stamp = {"content_hash": hashlib.sha256(path.read_bytes()).hexdigest(), "index_version": version}
-            if previous and not partial and all(previous[key] == value for key, value in stamp.items()):
+            if is_current(previous, stamp):
                 report.unchanged.append(source)
                 continue
-            doc = pipeline.ingest_file(path)
-            chunks = splitters[path.suffix.lower() in CODE_EXTENSIONS].chunk(doc)
+            chunks = split_document(pipeline, path)
         except Exception as exc:
             report.failed.append((source, str(exc)))
-            if partial:
+            if is_partial(previous):
                 store.delete_by_document(document_id)
             continue
 

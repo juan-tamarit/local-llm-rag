@@ -53,6 +53,11 @@ class VectorStore:
         self.persist_dir = Path(persist_dir)
         self.persist_dir.mkdir(parents=True, exist_ok=True)
 
+        # Documentos que no están enteros, con cuántos puntos tienen: ni se buscan ni se
+        # cuentan (list_documents sí los da). Se quitan aquí y no con un filtro de Qdrant,
+        # que en local evalúa en Python cada punto del índice.
+        self.hidden: Dict[str, int] = {}
+
         logger.info("Abriendo Qdrant local en '%s'", self.persist_dir)
         self.client = QdrantClient(path=str(self.persist_dir))
         try:
@@ -87,7 +92,8 @@ class VectorStore:
         embeddings: List[List[float]],
         extra_payload: Optional[Dict[str, Any]] = None,
         batch_size: int = 128,
-    ) -> None:
+    ) -> List[str]:
+        """Guarda los fragmentos y devuelve los identificadores de sus puntos."""
         if len(chunks) != len(embeddings):
             raise ValueError("El número de chunks y de embeddings debe coincidir.")
 
@@ -104,6 +110,7 @@ class VectorStore:
                 points=points[i : i + batch_size],
             )
         logger.info("%d puntos insertados.", len(points))
+        return [point.id for point in points]
 
     def delete_by_document(self, document_id: str) -> None:
         """Elimina todos los chunks de un documento (llamar antes de reingestarlo)."""
@@ -116,6 +123,12 @@ class VectorStore:
                     )]
                 )
             ),
+        )
+
+    def delete_points(self, ids: List[str]) -> None:
+        self.client.delete(
+            collection_name=self.collection_name,
+            points_selector=models.PointIdsList(points=ids),
         )
 
     @staticmethod
@@ -135,19 +148,22 @@ class VectorStore:
         limit: int = 20,
         filters: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
-        response = self.client.query_points(
-            collection_name=self.collection_name,
-            query=query_vector,
-            limit=limit,
-            query_filter=self._build_filter(filters),
-            with_payload=True,
-        )
-        return [
-            {"id": p.id, "score": p.score, "payload": p.payload}
-            for p in response.points
-        ]
+        fetch = limit
+        while True:  # si los ocultos ocupan los primeros puestos, se piden más
+            points = self.client.query_points(
+                collection_name=self.collection_name,
+                query=query_vector,
+                limit=fetch,
+                query_filter=self._build_filter(filters),
+                with_payload=True,
+            ).points
+            visible = [p for p in points if p.payload["document_id"] not in self.hidden]
+            if len(visible) >= limit or len(points) < fetch:
+                return [{"id": p.id, "score": p.score, "payload": p.payload}
+                        for p in visible[:limit]]
+            fetch *= 8
 
-    def scroll_all(self, batch_size: int = 256) -> Iterator[Dict[str, Any]]:
+    def scroll_all(self, batch_size: int = 256, hidden_too: bool = False) -> Iterator[Dict[str, Any]]:
         """Recorre todos los payloads (útil para construir el índice BM25 en la Fase 4)."""
         offset = None
         while True:
@@ -159,25 +175,32 @@ class VectorStore:
                 with_vectors=False,
             )
             for p in points:
+                if not hidden_too and p.payload["document_id"] in self.hidden:
+                    continue
                 yield {"id": p.id, "payload": p.payload}
             if offset is None:
                 break
 
     def list_documents(self) -> Dict[str, Dict[str, Any]]:
-        """Documentos indexados por `document_id`: ruta, fragmentos guardados y marcas de la ingesta."""
+        """Documentos indexados por `document_id`: ruta, fragmentos guardados (cuántos y los
+        identificadores de sus puntos) y marcas de la ingesta."""
         documents: Dict[str, Dict[str, Any]] = {}
-        for point in self.scroll_all():
+        # De una vez: en local, cada página vuelve a ordenar todo el índice.
+        for point in self.scroll_all(batch_size=1_000_000, hidden_too=True):
             payload = point["payload"]
             document = documents.setdefault(payload["document_id"], {
                 "source": payload["source"],
                 "chunks": 0,
+                "ids": [],
                 **{key: payload.get(key) for key in ("content_hash", "index_version", "document_chunks")},
             })
             document["chunks"] += 1
+            document["ids"].append(point["id"])
         return documents
 
     def count(self) -> int:
-        return self.client.count(collection_name=self.collection_name, exact=True).count
+        total = self.client.count(collection_name=self.collection_name, exact=True).count
+        return total - sum(self.hidden.values())
 
     def close(self) -> None:
         """Libera el bloqueo de la carpeta (necesario en Windows)."""
