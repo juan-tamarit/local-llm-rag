@@ -959,6 +959,23 @@ def test_a_later_batch_that_fails_leaves_no_half_document(index, docs, monkeypat
     assert indexed(client, index) == {}
 
 
+def test_a_file_that_does_not_let_itself_be_read_is_retried(client, docs, monkeypatch):
+    copyfile, refused = library.shutil.copyfile, Event()
+
+    def once(source, target):
+        if not refused.is_set():
+            refused.set()
+            raise PermissionError(13, "abierto en otro programa")
+        return copyfile(source, target)
+
+    monkeypatch.setattr(library.shutil, "copyfile", once)
+    docs.mkdir(exist_ok=True)
+    (docs / "a.md").write_text("# A\n\nuno", encoding="utf-8")  # la lista anota su huella
+
+    wait_for(client, "a.md", "listo")
+    assert refused.is_set()
+
+
 
 @windows_only
 def test_what_is_inside_a_linked_folder_is_not_offered_for_changes(client, docs, tmp_path):

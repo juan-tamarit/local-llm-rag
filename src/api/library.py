@@ -246,7 +246,7 @@ class Library:
         copy.parent.mkdir(parents=True, exist_ok=True)
         try:
             shutil.copyfile(self.root / name, copy)
-        except FileNotFoundError:
+        except (FileNotFoundError, PermissionError):  # ya no está o no deja leerse: no es un error
             del self._pending[name]
             return None
         return copy
