@@ -243,6 +243,13 @@ class Library:
                     return
             if chunks is None:
                 return
+            if chunks:
+                try:
+                    on_index(self.assistant.load_manuals)
+                except Exception as exc:  # el modelo no carga: tampoco es culpa del documento
+                    logger.warning("%s sigue pendiente: %r", name, exc)
+                    on_index(self._forget, name, job)
+                    return
             vectors = []
             for start in range(0, len(chunks), BATCH_SIZE):
                 if self._stale(name, job):

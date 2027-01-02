@@ -670,3 +670,23 @@ def test_a_file_open_elsewhere_is_not_replaced(client, docs):
 
     assert response.status_code == 409 and "abierto en otro programa" in response.json()["error"]
     assert (docs / "a.md").read_bytes() == b"viejo"
+
+
+
+def test_a_model_that_does_not_load_leaves_the_document_pending(client, monkeypatch):
+    tried, working = Event(), Event()
+
+    def load(self):
+        tried.set()
+        if not working.is_set():
+            raise OSError("sin conexión")
+
+    monkeypatch.setattr(Embedder, "__init__", load)
+    put(client, "a.md")
+    assert tried.wait(5)
+
+    for _ in range(3):
+        assert listing(client)["a.md"]["estado"] in ("pendiente", "procesando")
+    working.set()
+
+    wait_for(client, "a.md", "listo")

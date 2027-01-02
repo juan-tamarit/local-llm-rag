@@ -63,7 +63,7 @@ class Assistant:
         return self._documents
 
     def embed(self, texts: list[str]) -> list:
-        return self._load_manuals().embedder.embed_passages(texts)
+        return self.load_manuals().embedder.embed_passages(texts)
 
     def replace_document(self, document_id: str, chunks: list = (), vectors: list = (),
                          payload: dict | None = None) -> None:
@@ -181,7 +181,7 @@ class Assistant:
                 self._store = VectorStore(persist_dir=str(self.index_dir))
         return self._store
 
-    def _load_manuals(self):
+    def load_manuals(self):
         """El buscador de los manuales, aunque el índice aún esté vacío o no exista."""
         # Sin documentos no se guarda nada: se vuelve a mirar en la siguiente pregunta.
         if not self._manuals:
@@ -193,7 +193,7 @@ class Assistant:
         """Comprueba que hay dónde buscar."""
         if not self._open_store().count():
             raise empty_index_error(self.index_dir)
-        self._load_manuals()
+        self.load_manuals()
 
     def _search(self, *args, **options):
         if self._words_outdated:  # aquí y no tras cada documento: rehacerla cuesta
