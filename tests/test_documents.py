@@ -3,11 +3,13 @@ import asyncio
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 from types import SimpleNamespace
 
+import pymupdf
 import pytest
 from fastapi.testclient import TestClient
 
@@ -743,3 +745,48 @@ def test_without_documents_the_api_does_not_advise_the_ingest_script(client):
     assert response.status_code == 503
     assert "/api/documentos" in response.json()["error"]
     assert "scripts.ingest" not in response.json()["error"]
+
+
+@pytest.fixture
+def temporary(tmp_path, monkeypatch):
+    """Una carpeta temporal propia: la de Windows es de todo el equipo."""
+    folder = tmp_path / "temporal"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+def pdf(**options):
+    document = pymupdf.open()
+    for number in range(3):
+        document.new_page().insert_text((72, 72), f"pagina {number}")
+    return document.tobytes(**options)
+
+
+def test_a_protected_pdf_leaves_no_copy_behind(client, temporary):
+    put(client, "a.pdf", pdf(encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="clave"))
+
+    wait_for(client, "a.pdf", "error")
+    put(client, "b.md")
+    wait_for(client, "b.md", "listo")  # el anterior ya ha terminado
+
+    assert list(temporary.iterdir()) == []
+
+
+def test_a_pdf_removed_while_being_read_leaves_no_copy_behind(client, temporary, monkeypatch):
+    reading = Event()
+
+    def endless(page, *args, **options):
+        reading.set()
+        while True:
+            time.sleep(0.01)
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", endless)
+    put(client, "a.pdf", pdf())
+    assert reading.wait(5)
+
+    assert client.delete("/api/documentos/a.pdf").status_code == 200
+    put(client, "b.md")
+    wait_for(client, "b.md", "listo")
+
+    assert list(temporary.iterdir()) == []

@@ -246,7 +246,8 @@ class Library:
                     chunks = self._unless_stale(name, job, lambda: split_document(
                         build_default_pipeline(base_dir=folder), copy))
                 except Exception as exc:
-                    logger.warning("No se ha podido leer %s: %r", name, exc)
+                    # Ya como texto: guardar la excepción dejaría abierto el archivo.
+                    logger.warning("No se ha podido leer %s: %s", name, repr(exc))
                     on_index(self._fail, name, job, digest, UNREADABLE)
                     return
             if chunks is None:
@@ -296,7 +297,12 @@ class Library:
                 thread.join(1)  # si alguien se la traga, se vuelve a lanzar
             else:
                 thread.join(0.1)
-        return None if self._stale(name, job) else result.result()
+        try:
+            return None if self._stale(name, job) else result.result()
+        finally:
+            # La excepción guardada y `result` se apuntan entre sí y retienen los marcos de la
+            # lectura, con el archivo abierto: Windows no dejaría borrar la copia temporal.
+            del result
 
     def _publish(self, name: str, job: object, digest: str, chunks: list, vectors: list) -> None:
         if self._stale(name, job):
