@@ -21,6 +21,7 @@ local-llm-rag/
 ├── scripts/                     # Utilidades ejecutables con `uv run python -m scripts.<nombre>`
 │   ├── download_models.py       # Descarga por adelantado de los modelos que falten en models/
 │   ├── model.py                 # Enseña el modelo en uso y los instalados, o cambia de modelo
+│   ├── manuals.py               # Enseña el catálogo de manuales oficiales o descarga los elegidos (--docs-dir)
 │   ├── ingest.py                # Pone al día el índice con la carpeta de documentos (--docs-dir, --index-dir, --collection, --prune)
 │   ├── dump_chunks.py           # Vuelca los chunks de un índice a jsonl (referencia para anclar el dataset de evaluación)
 │   ├── check_dataset.py         # Valida el dataset de evaluación y comprueba sus anclas contra el volcado
@@ -34,6 +35,7 @@ local-llm-rag/
 ├── src/
 │   ├── model_paths.py           # Configuración ([modelos]): leer, validar y guardar en config.local.toml; local_model_path(): carpeta en models/, descargando si falta
 │   ├── model_choice.py          # installed_models(), set_model() e is_same_model(): consultar y cambiar el modelo desde cualquier cliente
+│   ├── manuals.py               # CATALOG y download_manual(): manuales oficiales, uno por carpeta
 │   ├── cli.py                   # Orden `preguntar`: respuesta en streaming con fuentes, o solo los fragmentos (--fragmentos)
 │   ├── project.py               # ProjectRetriever: lee el proyecto en directo, sin secretos, y lo combina con los manuales
 │   ├── dependencies.py          # DependencyGraph: qué importa cada archivo Python, de qué depende y quién depende de él
@@ -89,7 +91,7 @@ local-llm-rag/
 │       ├── programming_questions.toml  # Las preguntas, con sus pruebas y soluciones de referencia
 │       └── sandbox.py           # Ejecuta el código generado en un proceso aparte y acotado
 ├── data/                        # Estado local (no versionar)
-│   ├── documents/               # Biblioteca de documentos fuente: una subcarpeta por fuente (p. ej. local-llm-rag/, manuales/)
+│   ├── documents/               # Biblioteca de documentos fuente: una subcarpeta por fuente (p. ej. local-llm-rag/); manuales/ la llena scripts.manuals
 │   └── indexes/                 # Índices persistentes: qdrant_db/ (desarrollo) y eval_qdrant_db/ (evaluación)
 └── tests/
     ├── test_embedder_sin_nvidia.py  # El Embedder no consulta la gráfica en equipos sin NVIDIA
@@ -99,6 +101,7 @@ local-llm-rag/
     ├── test_model_choice.py     # Consulta y cambio de modelo (Ollama simulado)
     ├── test_ollama.py           # Motor Ollama contra un servidor simulado, elección de motor y límites
     ├── test_ingestion.py        # Lectores, pipeline, rutas relativas, document_id estable y fábrica
+    ├── test_manuals.py          # Descarga de manuales (sin red)
     ├── test_sync.py             # Actualización de la biblioteca (embedder simulado, Qdrant en carpeta temporal)
     ├── test_processing.py       # Pruebas del módulo de procesamiento
     ├── test_embeddings.py       # Pruebas de embeddings y almacén vectorial (Qdrant)
@@ -166,6 +169,7 @@ Consulta ->  [retrieval]  ->  RetrievalResult (payload del Chunk)  ->  [generati
 - `Embedder` (`src/embeddings/embedder.py`): recibe textos y devuelve vectores normalizados de 384 dimensiones; aplica los prefijos `passage:` (chunks) y `query:` (consultas).
 - `VectorStore` (`src/embeddings/vector_store.py`): recibe `Chunk` y sus vectores. `chunk_to_payload` convierte el `Chunk` en el payload de Qdrant (`content`, `chunk_id`, `document_id`, `source`, `content_type`, `language`, `start_line`, `end_line`, `section`, `parent`, `format` y `extra_info`). Devuelve resultados como diccionarios con `id`, `score` y `payload`, que consume la capa de recuperación. Se construye con `collection_name` y `persist_dir`, lo que permite mantener un índice de desarrollo y otro de evaluación (cada carpeta se bloquea por separado).
 - `sync_library` (`src/sync.py`): pone el índice al día con la carpeta de documentos y devuelve un `SyncReport` sin escribir en pantalla, para que lo usen el script y la API. Además del payload del chunk, cada punto guarda `content_hash` (huella del archivo), `index_version` (huella del modelo de embeddings y del código de `src/ingestion/`, `src/processing/` y `embedder.py`) y `document_chunks` (fragmentos del documento). Un documento se vuelve a procesar si alguna no coincide o faltan fragmentos; así se cubren los cambios, los cortes a medias y los índices anteriores, que no tienen marcas. `VectorStore.list_documents()` las lee agrupadas por documento. No se guarda ningún registro aparte del índice.
+- `download_manual` (`src/manuals.py`): descarga un manual de `CATALOG` en `data/documents/manuales/<nombre>/` y devuelve cuántas páginas tiene. Prepara la versión nueva en una carpeta oculta, que la ingesta ignora, y solo sustituye a la anterior si la descarga está entera y llega al mínimo del manual; si no, lanza `DownloadError`. Del archivo descargado solo se escriben las páginas de documentación y ninguna puede salir de su carpeta. La carpeta lleva una marca (`.manual-descargado`) con los archivos escritos: si falta, o hay algún archivo que no está en ella, no se sustituye.
 - `open_index` (`src/index_access.py`): devuelve el `VectorStore` abierto y con contenido, o lanza `IndexUnavailableError` con qué ocurre y qué hacer, sin escribir en pantalla. No crea el índice que falta. La orden `preguntar` (`src/cli.py`) es la que imprime. Que falte o esté vacío es `NoManualsError`: preguntando por un proyecto, se responde sin manuales.
 - `ProjectRetriever` (`src/project.py`): tiene el `search_hybrid` de `HybridRetriever`, así que `RAGGenerator` lo usa sin cambios, y no escribe en pantalla. En cada búsqueda lista los archivos (`git ls-files`, o recorriendo la carpeta si no hay git), los trocea y los ordena por palabras compartidas con la pregunta (BM25 en memoria, sin embeddings ni índice), y alterna esos resultados con los de los manuales. Sus payloads llevan `origin="project"`, que llega a `ContextChunk` y a `GenerationResult.sources`. Qué no se lee nunca está en ese módulo. Lo que conviene contar (nada encontrado, repositorios que no se pueden listar) queda en `notices`, y `build_context` mete recortado el archivo pedido (`requested`) si no cabe entero. Llama a git por su ruta, buscada en el `PATH` fuera del proyecto, y sin permitirle descargar ni usar transportes.
 - `DependencyGraph` (`src/dependencies.py`): recibe los textos que da `read_files` (la única puerta de lectura del proyecto), así que no abre archivos; analiza con `ast`, sin importar ni ejecutar nada, y no escribe en pantalla. Guarda una tabla de nombres por archivo y prefiere callar a dar un dato falso: lo ambiguo no tiene firma ni se da por inexistente. `ProjectRetriever` añade al final de los resultados la lista de lo que se importa y no se lee y las firmas de lo que usa el código preguntado; `build_context` las mete después del código, sin quitarle nada ni repetirlo, hasta un tercio de su presupuesto tomado de lo que quede libre en el prompt, y cambia una firma por la definición entera si cabe en el presupuesto de fragmentos.
