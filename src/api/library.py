@@ -27,7 +27,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_DOCS_DIR = ROOT / "data" / "documents"
 UPLOAD_PREFIX, UPLOAD_SUFFIX = ".subida-", ".parcial"  # sin lector: la ingesta no lo ve
-# Fragmentos que se vectorizan de una vez: lo que puede esperar una pregunta (0,3 s en CPU).
+# Fragmentos que se vectorizan de una vez: una pregunta espera como mucho un lote (0,3 s en CPU)
+# y, tras cada documento terminado, que se rehaga la búsqueda por palabras.
 BATCH_SIZE = 8
 NO_TEXT = "No tiene texto que indexar."
 UNREADABLE = "No se ha podido leer: está dañado, protegido o no es del formato que dice su extensión."
