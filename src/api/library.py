@@ -4,14 +4,16 @@ El estado no se guarda: sale de comparar los archivos con el índice, así que s
 cierto tras reiniciar. Los archivos, el índice y el estado se tocan solo en el hilo del índice,
 así que no hacen falta cerrojos.
 """
+import ctypes
 import hashlib
 import logging
 import os
 import shutil
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
+from threading import Thread
 
 from src.api.document_names import (EXTENSIONS, MANUALS_FOLDER, DocumentError, is_managed,
                                     locate)
@@ -33,6 +35,10 @@ NOT_OPENED = "No se puede abrir el archivo. Comprueba que ningún programa lo ti
 NOT_PROCESSED = "No se ha podido procesar. El detalle está en la consola del servidor."
 GONE = ("El archivo ya no está en la biblioteca, pero sus fragmentos siguen en las búsquedas. "
         "Quítalo para borrarlos.")
+
+
+class _Abandoned(BaseException):
+    """No es `Exception` para que ningún lector la trate como un documento dañado."""
 
 
 class Library:
@@ -228,11 +234,14 @@ class Library:
                     return
                 digest = hashlib.sha256(copy.read_bytes()).hexdigest()
                 try:
-                    chunks = split_document(build_default_pipeline(base_dir=folder), copy)
+                    chunks = self._unless_stale(name, job, lambda: split_document(
+                        build_default_pipeline(base_dir=folder), copy))
                 except Exception as exc:
                     logger.warning("No se ha podido leer %s: %r", name, exc)
                     on_index(self._fail, name, job, digest, UNREADABLE)
                     return
+            if chunks is None:
+                return
             vectors = []
             for start in range(0, len(chunks), BATCH_SIZE):
                 if self._stale(name, job):
@@ -247,6 +256,31 @@ class Library:
             logger.exception("Fallo al procesar %s", name)
             digest = digest or self._hashes.get(name, (None, None))[1]
             on_index(self._fail, name, job, digest, NOT_PROCESSED)
+
+    def _unless_stale(self, name: str, job: object, work):
+        """El resultado de `work`, o None si el encargo deja de valer y se corta a medias."""
+        result = Future()
+
+        def run() -> None:
+            try:
+                result.set_result(work())
+            except BaseException as exc:
+                result.set_exception(exc)
+
+        # Leer y trocear un documento grande lleva minutos: va en un hilo al que se le lanza
+        # una excepción para que ni la cola ni el cierre lo esperen. Abandonarlo sin más
+        # dejaba colgado el proceso al salir con torch cargado.
+        thread = Thread(target=run)
+        thread.start()
+        thread.join(0.1)
+        while thread.is_alive():
+            if self._stale(name, job):
+                ctypes.pythonapi.PyThreadState_SetAsyncExc(
+                    ctypes.c_ulong(thread.ident), ctypes.py_object(_Abandoned))
+                thread.join(1)  # si alguien se la traga, se vuelve a lanzar
+            else:
+                thread.join(0.1)
+        return None if self._stale(name, job) else result.result()
 
     def _publish(self, name: str, job: object, digest: str, chunks: list, vectors: list) -> None:
         if self._stale(name, job):

@@ -594,3 +594,49 @@ def test_the_list_is_read_again_after_releasing_the_index(client, index, held):
         other.close()
 
     assert listing(client)["a.md"]["fragmentos"] == 0
+
+
+@pytest.fixture
+def endless_reading(monkeypatch):
+    """La lectura de `largo.md` no acaba, como la de un documento enorme."""
+    reading, stopped, release = Event(), Event(), Event()
+    split = library.split_document
+
+    def slow(pipeline, path):
+        if path.name == "largo.md":
+            reading.set()
+            try:
+                while not release.is_set():  # código Python, como los lectores: se puede cortar
+                    time.sleep(0.01)
+            finally:
+                stopped.set()
+        return split(pipeline, path)
+
+    monkeypatch.setattr(library, "split_document", slow)
+    yield SimpleNamespace(reached=reading, stopped=stopped)
+    release.set()
+
+
+def test_removing_a_document_being_read_does_not_hold_the_queue(client, endless_reading):
+    put(client, "largo.md")
+    assert endless_reading.reached.wait(5)
+
+    assert client.delete("/api/documentos/largo.md").status_code == 200
+    put(client, "b.md")
+
+    wait_for(client, "b.md", "listo")
+    assert endless_reading.stopped.is_set(), "lo quitado se sigue leyendo"
+
+
+def test_closing_does_not_wait_for_a_document_being_read(index, docs, endless_reading):
+    client = serve(index, docs)
+    client.__enter__()
+    put(client, "largo.md")
+    assert endless_reading.reached.wait(5)
+    closing = Thread(target=client.__exit__, args=(None, None, None), daemon=True)
+
+    closing.start()
+    closing.join(10)
+
+    assert not closing.is_alive()
+    assert endless_reading.stopped.is_set()
